@@ -1,11 +1,12 @@
-import time
 import unittest
+
 from sdk.middleware import (
     CircuitBreaker,
     CircuitBreakerOpenError,
     TokenBucketRateLimiter,
-    ZeroRetentionRingBuffer
+    ZeroRetentionRingBuffer,
 )
+
 
 class TestMiddleware(unittest.TestCase):
     def test_circuit_breaker_success(self):

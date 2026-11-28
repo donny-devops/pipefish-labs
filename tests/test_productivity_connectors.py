@@ -1,9 +1,7 @@
 import unittest
-from sdk.productivity_connectors import (
-    LinearConnector,
-    SlackAlertConnector,
-    NotionSyncConnector
-)
+
+from sdk.productivity_connectors import LinearConnector, NotionSyncConnector, SlackAlertConnector
+
 
 class TestProductivityConnectors(unittest.TestCase):
     def test_linear_create_issue(self):

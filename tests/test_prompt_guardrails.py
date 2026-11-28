@@ -1,5 +1,7 @@
 import unittest
+
 from security.prompt_guardrails import PromptGuardrail, PromptInjectionError
+
 
 class TestPromptGuardrails(unittest.TestCase):
     def test_clean_prompt_passes(self):
