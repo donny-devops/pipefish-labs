@@ -5,11 +5,11 @@ Version: 2.4.0
 Audits: Workflows, Unit Tests, DOM/Media Integrity, Zero-Trust Policies, Packages
 """
 
-import os
-import sys
-import unittest
-import subprocess
 import json
+import os
+import subprocess
+import sys
+
 
 def check_workflows():
     workflow_dir = ".github/workflows"

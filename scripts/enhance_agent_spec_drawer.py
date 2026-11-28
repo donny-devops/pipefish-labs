@@ -1,5 +1,5 @@
-import os
 import json
+import re
 
 spec_data = {
   "receptionist": {
@@ -282,7 +282,6 @@ spec_data = {
 with open('index.html', 'r', encoding='utf-8') as fp:
     index_content = fp.read()
 
-import re
 new_json_str = json.dumps(spec_data)
 if 'window.agentSpecsData = ' in index_content:
     index_content = re.sub(r'window\.agentSpecsData\s*=\s*\{.*?\};', f'window.agentSpecsData = {new_json_str};', index_content, flags=re.DOTALL)

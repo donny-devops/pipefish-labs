@@ -3,9 +3,9 @@ Comprehensive generator to apply the beginner-friendly educational interactive
 Agent Chain simulator to demo/index.html and index.html.
 """
 
+import json
 import os
 import sys
-import json
 
 WORKSPACE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if WORKSPACE not in sys.path:
@@ -23,7 +23,7 @@ print(f"Loaded {len(SCENARIOS_DATA)} scenario profiles from scenarios_data.json.
 
 def build_simulator_pages():
     """Builds and applies the updated simulator components to index.html and demo/index.html."""
-    from scripts.apply_simplified_simulator import update_index, update_demo
+    from scripts.apply_simplified_simulator import update_demo, update_index
     update_index()
     update_demo()
     print("[SUCCESS] All simulator pages built and updated.")
