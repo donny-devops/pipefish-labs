@@ -1,6 +1,8 @@
 import os
 import unittest
+
 from security.zdr_filesystem import ZDRFilesystemScrubber
+
 
 class TestZDRFilesystemScrubber(unittest.TestCase):
     def setUp(self):
@@ -23,8 +25,10 @@ class TestZDRFilesystemScrubber(unittest.TestCase):
         os.makedirs(test_dir, exist_ok=True)
         file1 = os.path.join(test_dir, "node1.dat")
         file2 = os.path.join(test_dir, "node2.dat")
-        with open(file1, "w") as f: f.write("node1_data")
-        with open(file2, "w") as f: f.write("node2_data")
+        with open(file1, "w") as f:
+            f.write("node1_data")
+        with open(file2, "w") as f:
+            f.write("node2_data")
 
         count = ZDRFilesystemScrubber.scrub_directory(test_dir)
         self.assertEqual(count, 2)
