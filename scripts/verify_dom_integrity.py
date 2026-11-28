@@ -1,5 +1,5 @@
-import sys
 import os
+import sys
 
 REQUIRED_ELEMENTS = [
     ('id="briefing-video-player"', "Executive Briefing MP4 Video Player (#briefing-video-player)"),

@@ -1,7 +1,7 @@
-import os
 import re
 import unittest
 from pathlib import Path
+
 
 class TestAdmissionAndMcpPolicy(unittest.TestCase):
     def setUp(self):

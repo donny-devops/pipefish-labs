@@ -1,5 +1,7 @@
 import unittest
-from sdk.ai_gateway import UniversalAIGateway, ModelProvider
+
+from sdk.ai_gateway import ModelProvider, UniversalAIGateway
+
 
 class TestUniversalAIGateway(unittest.TestCase):
     def setUp(self):
