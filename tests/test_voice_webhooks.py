@@ -58,12 +58,12 @@ class TestVoiceWebhooks(unittest.TestCase):
         # Parse XML to verify element schema
         root = ET.fromstring(twiml_xml.encode("utf-8"))
         self.assertEqual(root.tag, "Response")
-        
+
         say_elem = root.find("Say")
         self.assertIsNotNone(say_elem)
         self.assertEqual(say_elem.attrib.get("voice"), "Polly.Danielle-Neural")
         self.assertIn("+14155550199", say_elem.text)
-        
+
         hangup_elem = root.find("Hangup")
         self.assertIsNotNone(hangup_elem)
 

@@ -1,5 +1,7 @@
 import unittest
+
 from sdk.sqlite_store import SQLiteStore
+
 
 class TestSQLiteStore(unittest.TestCase):
     def setUp(self):
