@@ -1,5 +1,4 @@
 import os
-import re
 
 files = [
     ('index.html', 'https://pipefishlabs.io/', 'PipeFish Labs - Enterprise AI Automation & Multi-Agent Orchestration', 'PipeFish Labs is an enterprise AI automation agency specializing in autonomous multi-agent orchestration, zero-trust security, post-quantum cryptography, scalable data pipelines, and strategic management consulting.'),
@@ -17,7 +16,7 @@ for rel_path, url, title, desc in files:
     if os.path.exists(rel_path):
         with open(rel_path, 'r', encoding='utf-8') as fp:
             content = fp.read()
-        
+
         # Check canonical tag
         if 'rel="canonical"' not in content:
             canonical_tag = f'  <link rel="canonical" href="{url}">\n'

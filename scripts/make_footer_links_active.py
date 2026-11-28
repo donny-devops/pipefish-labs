@@ -25,7 +25,7 @@ for f in files:
     if os.path.exists(f):
         with open(f, 'r', encoding='utf-8', errors='ignore') as fp:
             content = fp.read()
-        
+
         modified = False
         # Replace span badge
         if '<span class="badge">pipefishlabs.io</span>' in content:
@@ -34,7 +34,7 @@ for f in files:
                 '<a href="https://pipefishlabs.io/" class="badge" style="color:var(--cyan);text-decoration:none">pipefishlabs.io ↗</a>'
             )
             modified = True
-        
+
         # Replace cyan text in footer
         if '<p style="font-family:var(--fm);font-size:11px;color:var(--cyan)">pipefishlabs.io</p>' in content:
             content = content.replace(

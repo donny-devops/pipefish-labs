@@ -6,8 +6,6 @@ to the top of .demo-container, adds Agent 26 (LLMOps & Prompt Evaluation Agent),
 and wires up category filter chips and active story card.
 """
 
-import re
-import sys
 import shutil
 
 INDEX_PATH = 'index.html'
@@ -71,13 +69,13 @@ def main():
         print("  -> Extracting sections inside .demo-container...")
         # Payload block: from pos_payload to pos_controls
         payload_and_cards = content[pos_payload:pos_controls].strip()
-        
+
         # Interactive block: from pos_controls to the closing tags of .demo-container
         # Notice that before pos_demo_end there are closing </div> tags:
         # </div> (closes demo-container)
         # </div> (closes container)
         # </section>
-        
+
         # Find closing </div> of demo-container before pos_demo_end
         sub_content = content[pos_controls:pos_demo_end]
         # The last </div></div> in sub_content closes .demo-container and .container
@@ -85,7 +83,7 @@ def main():
         if last_div_idx != -1:
             interactive_block = sub_content[:last_div_idx].strip()
             closing_tags = sub_content[last_div_idx:]
-            
+
             # Add Agent Card 26 to payload_and_cards if not present
             if '26 — LLMOps &amp; Prompt Evaluation Agent' not in payload_and_cards:
                 agent_26_card = '''
@@ -143,7 +141,7 @@ def main():
 
     # 5. Add llmops to window.agentSpecsData
     llmops_spec = '''"llmops": {"title": "LLMOps & Prompt Evaluation Agent", "duties": "The LLMOps & Prompt Evaluation Agent continuously monitors, evaluates, and optimizes enterprise prompt templates and model routing:<br><br>• Continuous Evaluation & Drift Detection: Automatically evaluates prompt outputs against golden ground-truth datasets, flagging semantic drift before users experience degradation.<br>• Hallucination Rate Verification: Computes RAG groundedness, answer relevance, and context faithfulness scores to maintain zero-hallucination standards.<br>• Canary Benchmark Routing: Benchmarks latency, quality, and token costs across frontier models (Gemini 2.5 Flash, Mistral Large, Claude 3.7 Sonnet) to dynamically route traffic.<br>• Automated Prompt Patching: Employs autonomous reflection and DSPy optimization loops to mutate failing prompts and verify patches before deployment.<br>• CI/CD Quality Gatekeeping: Integrates directly with GitHub Actions to block breaking prompt changes from merging to production without human intervention.", "skills": "prompt-evaluation-engine, semantic-drift-detector, hallucination-verifier, canary-benchmark-router, dspy-optimizer, model-cost-router, git-pr-gatekeeper", "mcp": "mcp-server-llmops-evals, mcp-server-dspy, mcp-server-langsmith, mcp-server-github-actions", "webhooks": "https://api.pipefishlabs.io/v1/webhooks/llmops-eval-trigger | mailhook://evals@pipefishlabs.io", "secrets": "LangSmith API Key, DSPy Master Key, Frontier Model Provider API Keys (Vault KV v2)", "apis": "DSPy Optimizer API, LangSmith REST API, Gemini API, Mistral AI API, Anthropic API, GitHub Actions API", "a2a": "Mistral Native Handoff (Prompt Ingestion → Semantic Drift Run → Multi-Model Canary Benchmark → Pareto Router → CI/CD Seal)", "rbac": "Role: LLMOpsEvaluatorBot | Perms: prompt.evaluate, eval.benchmark, model.route, ci.gate_check"}, '''
-    
+
     if '"llmops":' not in content:
         content = content.replace('window.agentSpecsData = {', 'window.agentSpecsData = {' + llmops_spec)
         print("  -> Added llmops to window.agentSpecsData.")
