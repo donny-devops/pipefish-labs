@@ -5,9 +5,11 @@ Verifies JSON-RPC 2.0 conformance (MCP 2024-11-05 spec), SSE stream headers,
 tools/list completeness (8 tools), and tools/call execution across all 25 agent swarms.
 """
 
-import unittest
 import json
+import unittest
+
 from sdk.mcp_server import TOOLS, handle_call_tool
+
 
 class TestRemoteMCPProtocol(unittest.TestCase):
     def setUp(self):
@@ -17,7 +19,7 @@ class TestRemoteMCPProtocol(unittest.TestCase):
 
     def test_mcp_initialize_handshake(self):
         """Verify MCP initialize handshake schema."""
-        init_request = {
+        _init_request = {
             "jsonrpc": "2.0",
             "id": 1,
             "method": "initialize",

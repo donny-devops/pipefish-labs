@@ -1,6 +1,6 @@
-import unittest
-import json
 import hashlib
+import unittest
+
 
 class TestResendLeadHook(unittest.TestCase):
     """
@@ -15,7 +15,7 @@ class TestResendLeadHook(unittest.TestCase):
         timestamp = "2026-09-21T15:00:00.000Z"
         receipt_input = f"{lead_id}:{recipient}:{timestamp}"
         expected_hash = "0x" + hashlib.sha256(receipt_input.encode('utf-8')).hexdigest()[:32].upper()
-        
+
         self.assertTrue(expected_hash.startswith("0x"))
         self.assertEqual(len(expected_hash), 34)
 
@@ -28,7 +28,7 @@ class TestResendLeadHook(unittest.TestCase):
         }
         recipient = lead_data["work_email"]
         receipt_hash = "0x8E19F4B30291AAEC382901928471BCDE"
-        
+
         email_payload = {
             "from": "PipeFish Labs <leads@pipefishlabs.io>",
             "to": [recipient],

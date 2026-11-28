@@ -1,6 +1,7 @@
 import unittest
-import json
+
 from sdk.pipefish_sdk import PipeFishAgentMesh
+
 
 class TestPipeFishAgentMesh(unittest.TestCase):
     def setUp(self):
@@ -141,12 +142,12 @@ class TestPipeFishAgentMesh(unittest.TestCase):
         self.assertTrue(trace_ctx["traceparent"].startswith("00-"))
         self.assertEqual(trace_ctx["spans_count"], 9)  # 1 root + 8 node child spans
         self.assertEqual(len(res["spans"]), 9)
-        
+
         # Verify root span
         root_span = res["spans"][0]
         self.assertEqual(root_span["name"], "pipefish.mesh.receptionist")
         self.assertIsNone(root_span["parent_span_id"])
-        
+
         # Verify 8 node spans
         for i in range(1, 9):
             node_span = res["spans"][i]

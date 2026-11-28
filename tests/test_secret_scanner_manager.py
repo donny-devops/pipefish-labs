@@ -1,5 +1,7 @@
 import unittest
-from security.secret_scanner_manager import SecretScannerManager, shannon_entropy, is_allowlisted
+
+from security.secret_scanner_manager import SecretScannerManager, is_allowlisted, shannon_entropy
+
 
 class TestSecretScannerManager(unittest.TestCase):
     def setUp(self):
