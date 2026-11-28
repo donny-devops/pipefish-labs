@@ -1,5 +1,7 @@
 import unittest
+
 from sdk.compliance_report import ComplianceAuditGenerator
+
 
 class TestComplianceAuditGenerator(unittest.TestCase):
     def setUp(self):

@@ -1,6 +1,7 @@
 import os
-import unittest
 import re
+import unittest
+
 
 class TestDatabaseSchema(unittest.TestCase):
     def setUp(self):

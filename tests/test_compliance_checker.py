@@ -1,5 +1,7 @@
 import unittest
+
 from security.automated_compliance_checker import AutomatedComplianceChecker
+
 
 class TestAutomatedComplianceChecker(unittest.TestCase):
     def setUp(self):
