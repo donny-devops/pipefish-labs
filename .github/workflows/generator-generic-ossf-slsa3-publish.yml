@@ -16,6 +16,11 @@ on:
   release:
     types: [created]
 
+# Least privilege by default; the provenance job below elevates only what the
+# SLSA generator needs (actions: read, id-token: write, contents: write).
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
