@@ -9,18 +9,19 @@ Features:
 - Automatic generation of formatted markdown summaries and compliance verdicts
 """
 
+import argparse
+import json
 import os
 import sys
-import json
-import argparse
 
 # Ensure repository root is in sys.path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from sdk.pipefish_sdk import PipeFishAgentMesh
 from sdk.ai_gateway import UniversalAIGateway
-from security.prompt_guardrails import PromptGuardrail, PromptInjectionError
 from sdk.compliance_report import ComplianceAuditGenerator
+from sdk.pipefish_sdk import PipeFishAgentMesh
+from security.prompt_guardrails import PromptGuardrail, PromptInjectionError
+
 
 def parse_args():
     parser = argparse.ArgumentParser(description="PipeFish Labs Autonomous Agentic CI/CD Runner")
@@ -93,7 +94,7 @@ def main():
         f"- **Nodes Executed:** `{result['nodes_executed']}/8`",
         f"- **Handoff Mode:** `{result['handoff_mode']}`",
         f"- **Primary Model Provider:** `{route['provider']}` (`{route['model_identifier']}`)",
-        f"- **Zero-Data Retention (ZDR):** `VERIFIED (0 bytes persisted)`",
+        "- **Zero-Data Retention (ZDR):** `VERIFIED (0 bytes persisted)`",
         "",
         "### 📋 Execution Summary",
         f"```json\n{json.dumps(result['execution_summary'], indent=2)}\n```",

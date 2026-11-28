@@ -10,10 +10,11 @@ import sys
 # Ensure repository root is in sys.path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from sdk.pipefish_sdk import PipeFishAgentMesh
 from sdk.middleware import CircuitBreaker, TokenBucketRateLimiter
-from security.pqc_mtls_manager import PQCKeyManager
+from sdk.pipefish_sdk import PipeFishAgentMesh
 from sdk.sqlite_store import SQLiteStore
+from security.pqc_mtls_manager import PQCKeyManager
+
 
 def main():
     print("[INIT] [PipeFish Labs] Initializing Resilient Multi-Agent Mesh...")

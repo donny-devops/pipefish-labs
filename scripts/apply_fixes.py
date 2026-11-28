@@ -5,7 +5,9 @@ Apply three a11y / perf fixes to the PipeFish Labs site:
   2. Bump --text-dim from #7F8EA3 to #9AAABF (WCAG AA on all dark surfaces)
   3. Add keyboard arrow-key navigation to .demo-tabs
 """
-import pathlib, re, sys
+import pathlib
+import re
+import sys
 
 root = pathlib.Path(__file__).resolve().parent.parent
 html_path = root / "index.html"
@@ -38,14 +40,14 @@ css_raw = css_raw.replace(
 
 # Strip the 4-space indent that was used inside <style> so the file is clean
 lines   = css_raw.split("\n")
-cleaned = [(l[4:] if l.startswith("    ") else l) for l in lines]
+cleaned = [(line[4:] if line.startswith("    ") else line) for line in lines]
 css_path.write_text("\n".join(cleaned), encoding="utf-8")
 print(f"[1] CSS written  -> {css_path.relative_to(root)}  ({css_path.stat().st_size:,} bytes)")
 
 # ── Replace <style>...</style> with <link> tag ─────────────────────────────
 link_tag = '  <link rel="stylesheet" href="/assets/css/main.css">'
 html = re.sub(r"\s*<style>.*?</style>", "\n" + link_tag, html, flags=re.DOTALL)
-print(f"[2] Inline <style> replaced with <link> tag")
+print("[2] Inline <style> replaced with <link> tag")
 
 # ── 3b. Arrow-key / Home / End navigation for demo tabs ───────────────────
 arrow_nav = r"""
@@ -74,7 +76,7 @@ if "function resetDemoGraph()" not in html:
     sys.exit("ERROR: could not find resetDemoGraph anchor in index.html")
 
 html = html.replace("function resetDemoGraph() {", arrow_nav + "\nfunction resetDemoGraph() {")
-print(f"[3] Arrow-key navigation JS injected before resetDemoGraph()")
+print("[3] Arrow-key navigation JS injected before resetDemoGraph()")
 
 html_path.write_text(html, encoding="utf-8")
 print(f"\nDone. index.html updated ({html_path.stat().st_size:,} bytes)")
