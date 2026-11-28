@@ -1,6 +1,8 @@
-import unittest
 import json
+import unittest
+
 from sdk.mcp_server import TOOLS, handle_call_tool
+
 
 class TestMCPServer(unittest.TestCase):
     def test_tools_list(self):

@@ -1,12 +1,9 @@
-import unittest
-import hmac
 import hashlib
-import json
-from sdk.lemon_squeezy import (
-    LemonSqueezyClient,
-    LemonSqueezyError,
-    LemonSqueezyWebhookError
-)
+import hmac
+import unittest
+
+from sdk.lemon_squeezy import LemonSqueezyClient, LemonSqueezyError, LemonSqueezyWebhookError
+
 
 class TestLemonSqueezyClient(unittest.TestCase):
     def setUp(self):

@@ -1,5 +1,7 @@
 import unittest
+
 from bots.incident_bot import IncidentTriageBot
+
 
 class TestIncidentTriageBot(unittest.TestCase):
     def setUp(self):

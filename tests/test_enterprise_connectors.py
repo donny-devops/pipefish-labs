@@ -1,5 +1,7 @@
 import unittest
+
 from sdk.enterprise_connectors import EnterpriseConnectors
+
 
 class TestEnterpriseConnectors(unittest.TestCase):
     def test_salesforce_sync(self):
