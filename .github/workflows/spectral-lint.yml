@@ -20,10 +20,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Codebase
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Run Spectral Linter
-        uses: stoplightio/spectral-action@v0.8.10
+        uses: stoplightio/spectral-action@a8cf48e40dfe41c9cb9e34ad1395262ee1e797ca # v0.8.10
         with:
           file_glob: 'sdk/openapi.yaml'
           spectral_ruleset: '.spectral.yaml'
