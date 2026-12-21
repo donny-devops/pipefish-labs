@@ -792,7 +792,10 @@ export default {
       const sigHeader = request.headers.get("X-PipeFish-Signature") || request.headers.get("X-Signature");
       const verification = await verifyHmacSha256(secret, rawBody, sigHeader);
       if (!verification.valid) {
-        return jsonResponse({ error: "Unauthorized webhook payload", details: verification.reason }, 401);
+        // Keep the specific reason (bad signature, clock drift, ...) in the
+        // server log only; telling the caller helps an attacker tune replays.
+        console.warn(`[PipeFish Webhook] Rejected payload for ${agentKey}: ${verification.reason}`);
+        return jsonResponse({ error: "Unauthorized webhook payload" }, 401);
       }
 
       let parsedPayload: Record<string, unknown> = {};
