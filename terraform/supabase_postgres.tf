@@ -26,10 +26,7 @@ resource "aws_security_group" "db_sg" {
     security_groups = [aws_security_group.mesh_sg.id]
   }
 
-  egress {
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
-  }
+  # No egress block: security groups are stateful, so replies to the mesh
+  # still flow, and the database cannot open new connections to the internet.
+  # Terraform removes AWS's default allow-all egress rule when none is declared.
 }
