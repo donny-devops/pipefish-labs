@@ -589,11 +589,20 @@ async function verifyHmacSha256(
     return { valid: false, reason: "Malformed signature header. Expected format: t={ts},v1={hash}" };
   }
 
+  // Reject non-numeric timestamps outright: parseInt("abc") is NaN, and
+  // `NaN > 300` is false, which would otherwise skip the replay window check.
+  if (!/^\d{1,12}$/.test(parts.t)) {
+    return { valid: false, reason: "Malformed signature timestamp" };
+  }
+  if (!/^[0-9a-f]{64}$/i.test(parts.v1)) {
+    return { valid: false, reason: "Malformed signature digest" };
+  }
+
   const timestamp = parseInt(parts.t, 10);
   const now = Math.floor(Date.now() / 1000);
   const drift = Math.abs(now - timestamp);
 
-  if (drift > 300) {
+  if (!Number.isFinite(drift) || drift > 300) {
     return { valid: false, reason: `Timestamp expired (drift: ${drift}s > 300s tolerance)` };
   }
 
@@ -615,7 +624,7 @@ async function verifyHmacSha256(
       .map((b) => b.toString(16).padStart(2, "0"))
       .join("");
 
-    if (timingSafeEqual(expectedHash, parts.v1)) {
+    if (timingSafeEqual(expectedHash, parts.v1.toLowerCase())) {
       return { valid: true };
     }
   }
@@ -771,15 +780,19 @@ export default {
         return jsonResponse({ error: `Invalid target agent node: ${rawKey}` }, 400);
       }
 
-      const rawBody = await request.text();
-      const secret = env.WEBHOOK_SECRET || "whsec_pipefish_labs_default_edge_secret";
-      const sigHeader = request.headers.get("X-PipeFish-Signature") || request.headers.get("X-Signature");
+      // Fail closed: never fall back to a built-in secret (anyone reading this
+      // public repository could sign payloads with it) and never accept an
+      // unsigned request as verified.
+      const secret = (env.WEBHOOK_SECRET || "").trim();
+      if (!secret) {
+        return jsonResponse({ error: "Webhook ingestion is not configured on this deployment" }, 503);
+      }
 
-      if (sigHeader) {
-        const verification = await verifyHmacSha256(secret, rawBody, sigHeader);
-        if (!verification.valid) {
-          return jsonResponse({ error: "Unauthorized webhook payload", details: verification.reason }, 401);
-        }
+      const rawBody = await request.text();
+      const sigHeader = request.headers.get("X-PipeFish-Signature") || request.headers.get("X-Signature");
+      const verification = await verifyHmacSha256(secret, rawBody, sigHeader);
+      if (!verification.valid) {
+        return jsonResponse({ error: "Unauthorized webhook payload", details: verification.reason }, 401);
       }
 
       let parsedPayload: Record<string, unknown> = {};
