@@ -342,7 +342,11 @@ describe('/trust/ CISO form: lead failure paths', () => {
     let respond;
     const page = loadPage({ leadFetch: () => new Promise((resolve) => { respond = resolve; }) });
     const submitted = page.submit();
-    for (let i = 0; i < 50 && page.downloads.length === 0; i += 1) await new Promise((r) => setImmediate(r));
+    // The seal uses the real WebCrypto digest, which completes on libuv's thread pool, so wait on
+    // wall-clock time rather than a fixed number of event-loop turns. The fetch stays pending until
+    // respond() below, so a download seen here can only come from not awaiting the lead request.
+    const deadline = Date.now() + 5000;
+    while (page.downloads.length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
 
     assert.equal(page.downloads.length, 1, 'download must not wait for the network');
     assert.equal(page.leadCalls.length, 1);
