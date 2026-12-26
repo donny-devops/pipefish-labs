@@ -13,23 +13,11 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { register } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MIGRATION = fs.readFileSync(path.join(ROOT, 'db', 'd1', 'migrations', '0001_create_leads.sql'), 'utf-8');
-
-// Wrangler's bundler resolves src/index.ts's extensionless "./leads" import;
-// Node needs the extension. This hook rewrites only that one specifier.
-register('data:text/javascript,' + encodeURIComponent(
-  'export async function resolve(specifier, context, next) {' +
-  "  if (specifier === './leads' && context.parentURL && context.parentURL.endsWith('/src/index.ts')) {" +
-  "    return next('./leads.ts', context);" +
-  '  }' +
-  '  return next(specifier, context);' +
-  '}'
-));
 
 const leads = await import(pathToFileURL(path.join(ROOT, 'src', 'leads.ts')).href);
 const worker = (await import(pathToFileURL(path.join(ROOT, 'src', 'index.ts')).href)).default;

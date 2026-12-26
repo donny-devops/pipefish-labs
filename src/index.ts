@@ -12,7 +12,7 @@
  * - Static asset fallback for edge delivery
  */
 
-import { handleLeadIntake, type LeadEnv } from "./leads";
+import { handleLeadIntake, type LeadEnv } from "./leads.ts";
 
 export interface Env extends LeadEnv {
   ASSETS: Fetcher;
@@ -564,15 +564,27 @@ function jsonResponse(data: unknown, status = 200, customHeaders: Record<string,
   });
 }
 
-function timingSafeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let c = 0;
-  for (let i = 0; i < a.length; i++) {
-    c |= a.charCodeAt(i) ^ b.charCodeAt(i);
+const WEBHOOK_SIGNATURE_TOLERANCE_SECONDS = 300;
+const WEBHOOK_MAX_SIGNATURE_CANDIDATES = 4;
+const UNIX_TIMESTAMP_PATTERN = /^\d{1,12}$/;
+const HEX_SHA256_PATTERN = /^[0-9a-f]{64}$/;
+
+function hexToBytes(hex: string): Uint8Array {
+  const bytes = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < bytes.length; i++) {
+    bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
   }
-  return c === 0;
+  return bytes;
 }
 
+/**
+ * Verifies `X-PipeFish-Signature: t=<unix_seconds>,v1=<hex HMAC-SHA256>` over
+ * `"<t>.<raw_body>"`. Strict by design: `t` must appear once as plain digits, each
+ * `v1` must be 64 hex characters (case-insensitive, up to four accepted so senders
+ * can rotate), and the timestamp must sit within the replay window. Comparison uses
+ * crypto.subtle.verify, which is constant-time. `secretsConfig` may hold several
+ * comma-separated secrets during rotation.
+ */
 async function verifyHmacSha256(
   secretsConfig: string,
   payload: string,
@@ -582,44 +594,48 @@ async function verifyHmacSha256(
     return { valid: false, reason: "Missing X-PipeFish-Signature header" };
   }
 
-  const parts: Record<string, string> = {};
+  const secrets = secretsConfig.split(",").map((s) => s.trim()).filter(Boolean);
+  if (secrets.length === 0) {
+    return { valid: false, reason: "No signing secret configured" };
+  }
+
+  const timestamps: string[] = [];
+  const candidates: string[] = [];
   for (const item of signatureHeader.split(",")) {
-    const [k, v] = item.split("=").map((s) => s.trim());
-    if (k && v) parts[k] = v;
+    const sep = item.indexOf("=");
+    if (sep <= 0) continue;
+    const key = item.slice(0, sep).trim();
+    const value = item.slice(sep + 1).trim();
+    if (key === "t") timestamps.push(value);
+    else if (key === "v1") candidates.push(value.toLowerCase());
   }
 
-  if (!parts.t || !parts.v1) {
-    return { valid: false, reason: "Malformed signature header. Expected format: t={ts},v1={hash}" };
+  const signatures = candidates
+    .filter((sig) => HEX_SHA256_PATTERN.test(sig))
+    .slice(0, WEBHOOK_MAX_SIGNATURE_CANDIDATES);
+  if (timestamps.length !== 1 || !UNIX_TIMESTAMP_PATTERN.test(timestamps[0]) || signatures.length === 0) {
+    return { valid: false, reason: "Malformed signature header. Expected format: t={unix_seconds},v1={hex_sha256}" };
   }
 
-  const timestamp = parseInt(parts.t, 10);
-  const now = Math.floor(Date.now() / 1000);
-  const drift = Math.abs(now - timestamp);
-
-  if (drift > 300) {
-    return { valid: false, reason: `Timestamp expired (drift: ${drift}s > 300s tolerance)` };
+  const timestamp = Number(timestamps[0]);
+  const drift = Math.abs(Math.floor(Date.now() / 1000) - timestamp);
+  if (drift > WEBHOOK_SIGNATURE_TOLERANCE_SECONDS) {
+    return { valid: false, reason: `Timestamp outside tolerance (drift: ${drift}s > ${WEBHOOK_SIGNATURE_TOLERANCE_SECONDS}s)` };
   }
 
-  const encoder = new TextEncoder();
-  const signedPayload = `${timestamp}.${payload}`;
-  const candidateSecrets = secretsConfig.split(",").map((s) => s.trim()).filter(Boolean);
-
-  for (const secret of candidateSecrets) {
+  const signedPayload = new TextEncoder().encode(`${timestamp}.${payload}`);
+  for (const secret of secrets) {
     const key = await crypto.subtle.importKey(
       "raw",
-      encoder.encode(secret),
+      new TextEncoder().encode(secret),
       { name: "HMAC", hash: "SHA-256" },
       false,
-      ["sign", "verify"]
+      ["verify"]
     );
-
-    const signatureBytes = await crypto.subtle.sign("HMAC", key, encoder.encode(signedPayload));
-    const expectedHash = Array.from(new Uint8Array(signatureBytes))
-      .map((b) => b.toString(16).padStart(2, "0"))
-      .join("");
-
-    if (timingSafeEqual(expectedHash, parts.v1)) {
-      return { valid: true };
+    for (const sig of signatures) {
+      if (await crypto.subtle.verify("HMAC", key, hexToBytes(sig), signedPayload)) {
+        return { valid: true };
+      }
     }
   }
 
@@ -767,22 +783,27 @@ export default {
     }
 
     // 5c. Generic Inbound Webhook Handler (/api/v1/webhooks/:agent_key)
+    // Fails closed: every request must carry a valid X-PipeFish-Signature made with
+    // WEBHOOK_SECRET (comma-separated for rotation), and the endpoint refuses all
+    // traffic while that secret is unset. Authentication runs before any routing.
     if (url.pathname.startsWith("/api/v1/webhooks/") && !url.pathname.startsWith("/api/v1/webhooks/voice/") && request.method === "POST") {
+      const secret = env.WEBHOOK_SECRET ?? "";
+      if (!secret.split(",").some((s) => s.trim())) {
+        console.error(JSON.stringify({ level: "error", event: "webhook_secret_missing", path: url.pathname }));
+        return jsonResponse({ error: "Webhook intake is not configured" }, 503);
+      }
+
+      const rawBody = await request.text();
+      const sigHeader = request.headers.get("X-PipeFish-Signature") || request.headers.get("X-Signature");
+      const verification = await verifyHmacSha256(secret, rawBody, sigHeader);
+      if (!verification.valid) {
+        return jsonResponse({ error: "Unauthorized webhook payload", details: verification.reason }, 401);
+      }
+
       const rawKey = url.pathname.split("/").pop()?.toLowerCase() || "receptionist";
       const agentKey = resolveAgentKey(rawKey);
       if (!AGENT_CATALOG[agentKey]) {
         return jsonResponse({ error: `Invalid target agent node: ${rawKey}` }, 400);
-      }
-
-      const rawBody = await request.text();
-      const secret = env.WEBHOOK_SECRET || "whsec_pipefish_labs_default_edge_secret";
-      const sigHeader = request.headers.get("X-PipeFish-Signature") || request.headers.get("X-Signature");
-
-      if (sigHeader) {
-        const verification = await verifyHmacSha256(secret, rawBody, sigHeader);
-        if (!verification.valid) {
-          return jsonResponse({ error: "Unauthorized webhook payload", details: verification.reason }, 401);
-        }
       }
 
       let parsedPayload: Record<string, unknown> = {};
@@ -1165,7 +1186,7 @@ export default {
             } else if (lower.includes("zdr") || lower.includes("retention") || lower.includes("enclave") || lower.includes("leak") || lower.includes("privacy")) {
               agentReply = "All payload states execute strictly inside RAM-only AWS Nitro and Intel SGX confidential enclaves with NIST FIPS 203 post-quantum encryption and guaranteed zero-byte disk retention.";
             } else if (lower.includes("price") || lower.includes("pricing") || lower.includes("cost") || lower.includes("asaas") || lower.includes("tier")) {
-              agentReply = "Our Agent-Swarm-as-a-Service pricing starts at $2,500 monthly for the Starter Tier up to $8,500 for Enterprise Autonomous swarms, scaling predictably with your task volume.";
+              agentReply = "Plans start with Capture at $499/month plus a one-time setup fee ($750 founding, $1,500 standard). Capture + Recover is $899/month, and Operations, which adds an Approval Desk workflow, is $1,499/month. Custom work starts with a $750 paid discovery, credited toward implementation. Founding pricing covers our first five deployments. Full details: pipefishlabs.io/services-solutions/#pricing";
             } else if (lower.includes("carrier") || lower.includes("twilio") || lower.includes("vapi") || lower.includes("phone") || lower.includes("call")) {
               agentReply = "Our edge gateway connects natively to Twilio, Vapi, and Retell webhooks, streaming sub-250 millisecond voice responses and automated missed call text-back sequences.";
             } else if (lower.includes("mcp") || lower.includes("connector") || lower.includes("claude") || lower.includes("cursor")) {
