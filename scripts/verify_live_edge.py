@@ -29,9 +29,14 @@ def expect_fail_closed(label, req):
     try:
         res = urllib.request.urlopen(req, timeout=10)
     except urllib.error.HTTPError as err:
-        body = json.loads(err.read().decode('utf-8'))
-        assert err.code in (401, 503), f"{label} Expected 401/503 for an unsigned request, got {err.code}"
-        assert body.get('error') in ('Unauthorized webhook payload', 'Webhook receiver unavailable'), f"{label} Unexpected rejection body: {body}"
+        raw = err.read().decode('utf-8', errors='replace')
+        # Status first: a gateway error page is HTML, and the status is the useful diagnostic.
+        assert err.code in (401, 503), f"{label} Expected 401/503 for an unsigned request, got {err.code}: {raw[:200]}"
+        try:
+            body = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise AssertionError(f"{label} Expected a JSON rejection body with HTTP {err.code}, got: {raw[:200]}") from exc
+        assert isinstance(body, dict) and body.get('error') in ('Unauthorized webhook payload', 'Webhook receiver unavailable'), f"{label} Unexpected rejection body: {body}"
         return err.code, ('secret not set on the Worker' if err.code == 503 else 'unsigned request rejected')
     raise AssertionError(f"{label} Expected 401/503 for an unsigned request, got {res.getcode()}")
 

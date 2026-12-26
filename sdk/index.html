@@ -1196,7 +1196,7 @@ curl -X POST "https://pipefishlabs.io${url}" \\
   -H "Content-Type: ${contentType}" \\
   -H "X-PipeFish-Signature: t=$ts,v1=$sig" \\
   -H "X-Client-ID: developer_sandbox" \\
-  --data "$body"`;
+  --data-raw "$body"`;
     } else if (currentExportLang === 'node') {
       pre.textContent = `${voiceNote ? `// ${voiceNote}\n` : ''}// Node.js 18+ (ESM). Reads WEBHOOK_SECRET from the environment and signs the exact bytes sent.
 import crypto from 'node:crypto';

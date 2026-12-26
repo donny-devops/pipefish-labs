@@ -38,6 +38,19 @@ PATTERNS: Dict[str, Dict[str, Any]] = {
         "severity": "CRITICAL",
         "description": "Webhook Signing Secret Literal (whsec_)"
     },
+    "worker_secret_literal": {
+        # A quoted literal assigned to, or used as the fallback for, one of the Worker's signing
+        # secrets: `env.WEBHOOK_SECRET || "<hex>"`, `TWILIO_AUTH_TOKEN ?? '...'`,
+        # `os.getenv("VAPI_WEBHOOK_SECRET", "...")`, `WEBHOOK_SECRET = "..."`. The README recommends
+        # 64-hex secrets with no prefix, so the whsec_ rules cannot see them. The value must
+        # contain a digit, which keeps lists of secret *names* from matching.
+        "regex": re.compile(
+            r'(?i)\b(?:WEBHOOK_SECRET|TWILIO_AUTH_TOKEN|VAPI_WEBHOOK_SECRET)\b[\'"]?\s*'
+            r'(?:\|\||\?\?|:=|=|:|,)\s*[\'"`]((?=[^\'"`]*\d)[A-Za-z0-9+/_\-]{20,}={0,2})[\'"`]'
+        ),
+        "severity": "CRITICAL",
+        "description": "Worker Signing Secret Literal (WEBHOOK_SECRET / TWILIO_AUTH_TOKEN / VAPI_WEBHOOK_SECRET)"
+    },
     "openai_api_key": {
         "regex": re.compile(r'\b(sk-[a-zA-Z0-9]{48})\b'),
         "severity": "CRITICAL",
@@ -170,7 +183,6 @@ class SecretScannerManager:
                 # Skip test directories from false positives as defined in allowlist
                 if "tests/" in rel_path or "examples/" in rel_path or "postman/" in rel_path:
                     continue
-                is_test_file = "test" in rel_path.lower()
 
                 try:
                     with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
@@ -184,7 +196,9 @@ class SecretScannerManager:
                                 # not hide a real secret that follows it.
                                 for match in rule_info["regex"].finditer(line_str):
                                     matched_val = match.group(1) if match.groups() else match.group(0)
-                                    if is_allowlisted(matched_val) or (is_test_file and is_allowlisted(line_str)):
+                                    # Judge the matched value only: a fixture elsewhere on the line
+                                    # (or a "test" in the file path) must not excuse a real secret.
+                                    if is_allowlisted(matched_val):
                                         continue
 
                                     findings.append(

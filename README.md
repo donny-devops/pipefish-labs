@@ -230,7 +230,7 @@ sig=$(printf '%s.%s' "$ts" "$body" | python3 -c 'import hashlib, hmac, os, sys; 
 curl -X POST https://pipefishlabs.io/api/v1/webhooks/receptionist \
   -H 'Content-Type: application/json' \
   -H "X-PipeFish-Signature: t=${ts},v1=${sig}" \
-  --data "$body"
+  --data-raw "$body"
 ```
 
 From Python, `WebhookVerifier(secret).compute_signature(body_bytes, int(time.time()))`
