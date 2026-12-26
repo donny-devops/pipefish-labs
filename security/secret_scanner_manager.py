@@ -20,6 +20,56 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+# Signing secrets the edge Worker reads with `wrangler secret put`. A literal value for any of
+# them in the repository is a leaked key, whatever its format.
+_WORKER_SECRET_NAME = r"(?:WEBHOOK_SECRET|TWILIO_AUTH_TOKEN|VAPI_WEBHOOK_SECRET)"
+
+WORKER_SECRET_LITERAL = re.compile(
+    # 1. A quoted literal after the name in code or config: `X || "..."`, `X ?? '...'`, `X = "..."`,
+    #    `X: "..."`, `getenv("X", "...")`, `env["X"] = "..."`, `process.env['X'] || '...'`,
+    #    `getenv("X") or "..."`. The value runs to the matching quote, so rotation lists are kept whole.
+    r"(?<![A-Za-z0-9_])" + _WORKER_SECRET_NAME + r"(?![A-Za-z0-9_])"
+    r"['\"`]?[\])]?\s*(?:\|\||\?\?|:=|=|:|,|\bor\b)\s*"
+    r"(?P<quote>['\"`])(?P<quoted>(?:(?!(?P=quote)).)+)(?P=quote)"
+    # 2. An unquoted value at the start of a dotenv, shell, Dockerfile or YAML line:
+    #    `X=...`, `export X=...`, `ENV X=...`, `X: ...`.
+    r"|^(?:(?:export|set|ENV|ARG)\s+)?" + _WORKER_SECRET_NAME + r"\s*[=:]\s*(?P<bare>[^\s'\"`#;]+)",
+    re.IGNORECASE,
+)
+
+WORKER_SECRET_MIN_LENGTH = 16
+# Values that name or point at a secret instead of holding one.
+_ENV_VAR_NAME = re.compile(r"^(?:[A-Z]+(?:_[A-Z0-9]+)+|[a-z]+(?:_[a-z0-9]+)+)$")
+_SECRET_REFERENCE = re.compile(
+    r"^[$%]|\$\{|\{\{|\$\(|[<>]"
+    r"|^(?:process\.env|import\.meta\.env|os\.environ|env|secrets|vars|inputs)\.\w+$",
+    re.IGNORECASE,
+)
+_PLACEHOLDER = re.compile(r"^(?:x+|\*+|\.+)$|your[-_]|change[-_]?me|replace[-_]?me|redacted", re.IGNORECASE)
+
+
+def worker_secret_values(match: "re.Match[str]") -> List[str]:
+    """Returns each secret-looking member of a WORKER_SECRET_LITERAL match.
+
+    The Worker splits these secrets on commas for rotation (`new,old`), so a literal can carry
+    several keys and is judged member by member. Any non-whitespace characters count, so digit-free
+    and punctuation-bearing keys are caught; names, references and placeholders are not.
+    """
+    raw = match.group("quoted") if match.group("quoted") is not None else match.group("bare")
+    values: List[str] = []
+    for member in raw.split(","):
+        member = member.strip()
+        if (
+            len(member) >= WORKER_SECRET_MIN_LENGTH
+            and not any(ch.isspace() for ch in member)
+            and not _ENV_VAR_NAME.match(member)
+            and not _SECRET_REFERENCE.search(member)
+            and not _PLACEHOLDER.search(member)
+        ):
+            values.append(member)
+    return values
+
+
 PATTERNS: Dict[str, Dict[str, Any]] = {
     "pipefish_api_key": {
         "regex": re.compile(r'(?i)(?:pipefish|pfl)[-_]?(?:api)?[-_]?(?:key|token|secret)[\s:=\'"]+([a-zA-Z0-9_\-]{24,})'),
@@ -39,15 +89,9 @@ PATTERNS: Dict[str, Dict[str, Any]] = {
         "description": "Webhook Signing Secret Literal (whsec_)"
     },
     "worker_secret_literal": {
-        # A quoted literal assigned to, or used as the fallback for, one of the Worker's signing
-        # secrets: `env.WEBHOOK_SECRET || "<hex>"`, `TWILIO_AUTH_TOKEN ?? '...'`,
-        # `os.getenv("VAPI_WEBHOOK_SECRET", "...")`, `WEBHOOK_SECRET = "..."`. The README recommends
-        # 64-hex secrets with no prefix, so the whsec_ rules cannot see them. The value must
-        # contain a digit, which keeps lists of secret *names* from matching.
-        "regex": re.compile(
-            r'(?i)\b(?:WEBHOOK_SECRET|TWILIO_AUTH_TOKEN|VAPI_WEBHOOK_SECRET)\b[\'"]?\s*'
-            r'(?:\|\||\?\?|:=|=|:|,)\s*[\'"`]((?=[^\'"`]*\d)[A-Za-z0-9+/_\-]{20,}={0,2})[\'"`]'
-        ),
+        # See WORKER_SECRET_LITERAL: quoted and unquoted values, bracketed names, rotation lists.
+        "regex": WORKER_SECRET_LITERAL,
+        "extract": worker_secret_values,
         "severity": "CRITICAL",
         "description": "Worker Signing Secret Literal (WEBHOOK_SECRET / TWILIO_AUTH_TOKEN / VAPI_WEBHOOK_SECRET)"
     },
@@ -195,22 +239,28 @@ class SecretScannerManager:
                                 # Every match counts: an allowlisted fixture earlier on the line must
                                 # not hide a real secret that follows it.
                                 for match in rule_info["regex"].finditer(line_str):
-                                    matched_val = match.group(1) if match.groups() else match.group(0)
-                                    # Judge the matched value only: a fixture elsewhere on the line
-                                    # (or a "test" in the file path) must not excuse a real secret.
-                                    if is_allowlisted(matched_val):
-                                        continue
+                                    extract = rule_info.get("extract")
+                                    if extract is not None:
+                                        candidates = extract(match)
+                                    else:
+                                        candidates = [match.group(1) if match.groups() else match.group(0)]
+                                    for matched_val in candidates:
+                                        # Judge each matched value on its own: a fixture elsewhere on the
+                                        # line, in the same rotation list, or a "test" in the file path
+                                        # must not excuse a real secret.
+                                        if is_allowlisted(matched_val):
+                                            continue
 
-                                    findings.append(
-                                        SecretScanFinding(
-                                            file_path=rel_path,
-                                            line_num=line_idx,
-                                            rule_id=rule_id,
-                                            severity=rule_info["severity"],
-                                            desc=rule_info["description"],
-                                            snippet=matched_val
+                                        findings.append(
+                                            SecretScanFinding(
+                                                file_path=rel_path,
+                                                line_num=line_idx,
+                                                rule_id=rule_id,
+                                                severity=rule_info["severity"],
+                                                desc=rule_info["description"],
+                                                snippet=matched_val
+                                            )
                                         )
-                                    )
                 except Exception:
                     continue
 

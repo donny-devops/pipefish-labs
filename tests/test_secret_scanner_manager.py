@@ -76,13 +76,62 @@ class TestSecretScannerManager(unittest.TestCase):
         for path in ("src/index.ts", "src/voice.ts", "sdk/worker_client.py"):
             self.assertIn((path, "worker_secret_literal", "CRITICAL"), flagged)
 
+    def test_worker_secret_rotation_lists_and_assignment_variants_are_detected(self):
+        # Values built at runtime so no secret-shaped literal is committed.
+        hex64_a, hex64_b = "0123456789abcdef" * 4, "fedcba9876543210" * 4
+        hex32 = hex64_a[:32]
+        digit_free = "QwErTyUiOpAsDfGhJkLzXcVbNmQwErTy"
+        punctuated = "s3cr3t!@#%^&*-+" + "longer=value~x"
+        fixture = "whsec_test_secret_9941"
+        findings = self._scan_fixture({
+            "src/rotation.ts": f'const s = env.WEBHOOK_SECRET || "{hex64_a},{hex64_b}";\n',
+            "src/rotation_fixture_first.ts": f'const s = env.WEBHOOK_SECRET ?? "{fixture}, {hex64_b}";\n',
+            "src/digit_free.ts": f'const s = env.VAPI_WEBHOOK_SECRET ?? "{digit_free}";\n',
+            "src/punctuated.ts": f"const s = env.WEBHOOK_SECRET || '{punctuated}';\n",
+            "src/bracketed.ts": f"const t = process.env['TWILIO_AUTH_TOKEN'] || '{hex32}';\n",
+            "sdk/bracketed.py": f'os.environ["TWILIO_AUTH_TOKEN"] = "{hex32}"\n',
+            "config/.dev.vars": f"TWILIO_AUTH_TOKEN={hex32}\n",
+            "scripts/env.sh": f"export VAPI_WEBHOOK_SECRET={hex64_a}\n",
+            "deploy/workflow.yml": f"env:\n  TWILIO_AUTH_TOKEN: {hex32}\n",
+        })
+        flagged = {(f.file_path, f.snippet) for f in findings if f.rule_id == "worker_secret_literal"}
+        expected = {
+            ("src/rotation.ts", hex64_a),
+            ("src/rotation.ts", hex64_b),
+            ("src/rotation_fixture_first.ts", hex64_b),
+            ("src/digit_free.ts", digit_free),
+            ("src/punctuated.ts", punctuated),
+            ("src/bracketed.ts", hex32),
+            ("sdk/bracketed.py", hex32),
+            ("config/.dev.vars", hex32),
+            ("scripts/env.sh", hex64_a),
+            ("deploy/workflow.yml", hex32),
+        }
+        self.assertEqual(expected - flagged, set())
+        # Each rotation member is allowlisted on its own: the fixture is excused, its neighbour is not.
+        self.assertNotIn(("src/rotation_fixture_first.ts", fixture), flagged)
+
     def test_worker_secret_names_without_literal_values_are_not_flagged(self):
         findings = self._scan_fixture({
             "src/index.ts": (
                 'const REQUIRED = ["WEBHOOK_SECRET", "TWILIO_AUTH_TOKEN", "VAPI_WEBHOOK_SECRET"];\n'
                 'const secret = env.WEBHOOK_SECRET ?? "";\n'
                 'const token = env.TWILIO_AUTH_TOKEN || process.env.TWILIO_AUTH_TOKEN;\n'
+                'const vapi = env.VAPI_WEBHOOK_SECRET || env.WEBHOOK_SECRET;\n'
+                'const lower = ["webhook_secret", "twilio_auth_token"];\n'
             ),
+            "sdk/client.py": (
+                'TOKEN = os.getenv("TWILIO_AUTH_TOKEN", "")\n'
+                'key = os.environ["WEBHOOK_SECRET"].encode()\n'
+            ),
+            "deploy/workflow.yml": "env:\n  WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}\n",
+            "config/.dev.vars.example": (
+                "WEBHOOK_SECRET=${WEBHOOK_SECRET}\n"
+                'TWILIO_AUTH_TOKEN="<your-twilio-auth-token>"\n'
+                "VAPI_WEBHOOK_SECRET=your-vapi-webhook-secret-here\n"
+                "TWILIO_AUTH_TOKEN=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n"
+            ),
+            "docs/secrets.md": 'VAPI_WEBHOOK_SECRET: "Shared secret Vapi sends in X-Vapi-Secret"\n',
             "README.md": "Set `WEBHOOK_SECRET` to `new_secret,old_secret` while rotating.\n",
         })
         self.assertEqual([f for f in findings if f.rule_id == "worker_secret_literal"], [])
