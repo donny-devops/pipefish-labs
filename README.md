@@ -178,17 +178,18 @@ Set both secrets below only if you want GitHub Actions to own the deploy:
 
 ### Lead intake (`POST /api/v1/leads`)
 
-The booking drawer and the CISO audit package form on `/trust/` (filed as plan
-`custom`, with the selected frameworks in `usecase`) post here. The Worker
-checks the origin, rate-limits per IP and per address (Cloudflare Rate
-Limiting bindings), validates every field against fixed length caps and the
-plan allowlist (`capture`, `capture-recover`, `operations`, `custom`), and
-writes the lead to the `LEADS_DB` D1 database. It
-answers `200 {"status":"success","lead_id":"pfl_lead_…"}` only after that write
-succeeds; anything else is a non-2xx JSON error and the drawer shows its email
-fallback. The submitter is never emailed. When `RESEND_API_KEY` is set, the team
-inbox in `LEADS_NOTIFY_TO` gets a plain-text notification, which also serves as
-the fallback record if D1 is unavailable.
+The booking drawer and the two `/trust/` forms (CISO audit package and mutual
+NDA, both filed as plan `custom` with the request details in `usecase`) post
+here. The Worker checks the origin, rate-limits per IP and per address
+(Cloudflare Rate Limiting bindings), validates every field against fixed length
+caps and the plan allowlist (`capture`, `capture-recover`, `operations`,
+`custom`), and writes the lead to the `LEADS_DB` D1 database. It answers
+`200 {"status":"success","lead_id":"pfl_lead_…"}` only after that write
+succeeds; anything else is a non-2xx JSON error, which the drawer answers with
+its email fallback and the `/trust/` forms with a "not recorded" message. The
+submitter is never emailed. When `RESEND_API_KEY` is set, the team inbox in
+`LEADS_NOTIFY_TO` gets a plain-text notification, which also serves as the
+fallback record if D1 is unavailable.
 
 `wrangler deploy` creates the `pipefish-leads` database on first deploy. Until
 its schema is applied the endpoint returns `503`, so apply it once after that

@@ -1,8 +1,8 @@
 /**
- * PipeFish Labs: /trust/ CISO audit package form -> lead intake contract.
+ * PipeFish Labs: /trust/ lead forms (CISO audit package, mutual NDA) -> lead intake contract.
  *
  * Runs the page's inline script in a node:vm sandbox against a minimal DOM stub,
- * captures the POST it sends to /api/v1/leads and checks it against the real
+ * captures the POSTs it sends to /api/v1/leads and checks them against the real
  * validator and handler in src/leads.ts, so a contract drift fails here first.
  * Runner: node:test / node:assert (Node >= 22.18 for .ts type stripping).
  */
@@ -28,6 +28,7 @@ const SCRIPT = (() => {
 const FRAMEWORK_IDS = ['chk-soc2', 'chk-hipaa', 'chk-nist', 'chk-pqc', 'chk-sbom', 'chk-openapi'];
 const ORIGINAL_BUTTON_LABEL = '⚡ Compile &amp; Download Cryptographically Sealed Audit Package (.json)';
 const VALID = { 'ciso-name': '  Jordan Rivera ', 'ciso-email': ' CISO@Example.com ', 'ciso-company': ' Global Enterprise Inc. ' };
+const VALID_NDA = { 'nda-name': ' Morgan Lee ', 'nda-email': ' Legal@Example.com ', 'nda-company': ' Enterprise Corp, LLC ' };
 
 function makeElement(tag, id = '', hooks = {}) {
   const el = {
@@ -47,6 +48,8 @@ function makeElement(tag, id = '', hooks = {}) {
     removeChild(child) { this.children = this.children.filter((c) => c !== child); return child; },
     replaceChildren(...nodes) { this.children = nodes; },
     click() { if (hooks.onClick) hooks.onClick(this); },
+    resets: 0,
+    reset() { this.resets++; },
   };
   let html = '';
   Object.defineProperty(el, 'innerHTML', {
@@ -69,7 +72,7 @@ function jsonResponse(status, body) {
   return Promise.resolve({ ok: status >= 200 && status < 300, status, json: () => Promise.resolve(body) });
 }
 
-function loadPage({ leadFetch, values = VALID, unchecked = [], digest } = {}) {
+function loadPage({ leadFetch, values = VALID, ndaValues = VALID_NDA, unchecked = [], digest } = {}) {
   const elements = {};
   const downloads = [];
   const blobs = new Map();
@@ -79,9 +82,12 @@ function loadPage({ leadFetch, values = VALID, unchecked = [], digest } = {}) {
     elements[id] = makeElement('input', id);
     elements[id].checked = !unchecked.includes(id);
   }
-  for (const [id, value] of Object.entries(values)) {
+  for (const [id, value] of Object.entries({ ...values, ...ndaValues })) {
     elements[id] = makeElement('input', id);
     elements[id].value = value;
+  }
+  for (const [id, tag] of [['nda-form', 'form'], ['nda-feedback', 'div'], ['btn-nda', 'button']]) {
+    elements[id] = makeElement(tag, id);
   }
   elements['ciso-receipt-banner'] = makeElement('div', 'ciso-receipt-banner');
   const button = makeElement('button', 'btn-gen-ciso');
@@ -125,8 +131,36 @@ function loadPage({ leadFetch, values = VALID, unchecked = [], digest } = {}) {
     button,
     downloads,
     leadCalls,
+    ndaForm: elements['nda-form'],
+    ndaFeedback: elements['nda-feedback'],
+    ndaButton: elements['btn-nda'],
     submit: () => sandbox.generateCisoPackage({ preventDefault() {} }),
+    submitNda: () => sandbox.handleNDARequest({ preventDefault() {} }),
   };
+}
+
+// A leadFetch that serves the page's request with the real Worker handler and a recording D1 stub.
+function realIntake() {
+  const state = { binds: [], prepared: [], served: null };
+  const env = {
+    LEADS_DB: {
+      prepare(sql) {
+        state.prepared.push(sql);
+        const stmt = { bind: (...values) => { state.binds.push(...values); return stmt; }, run: async () => ({ success: true }) };
+        return stmt;
+      },
+    },
+  };
+  state.leadFetch = async (url, init) => {
+    const request = new Request(`https://pipefishlabs.io${url}`, {
+      method: init.method,
+      headers: { ...init.headers, Origin: 'https://pipefishlabs.io', 'CF-Connecting-IP': '203.0.113.7' },
+      body: init.body,
+    });
+    state.served = await handleLeadIntake(request, env, { waitUntil() {} }, { log() {} });
+    return jsonResponse(state.served.status, state.served.body);
+  };
+  return state;
 }
 
 function inputAttributes(id) {
@@ -185,11 +219,14 @@ describe('/trust/ CISO form: lead payload', () => {
     assert.equal('hipaa_hitech' in pkg.audit_modules, false);
   });
 
-  test('form fields are required and capped at the server limits', () => {
+  test('form fields on both forms are required and capped at the server limits', () => {
     for (const [id, field, autocomplete] of [
       ['ciso-name', 'name', 'name'],
       ['ciso-email', 'email', 'email'],
       ['ciso-company', 'company', 'organization'],
+      ['nda-name', 'name', 'name'],
+      ['nda-email', 'email', 'email'],
+      ['nda-company', 'company', 'organization'],
     ]) {
       const attrs = inputAttributes(id);
       assert.ok('required' in attrs, `${id} must be required`);
@@ -198,34 +235,15 @@ describe('/trust/ CISO form: lead payload', () => {
       assert.ok(new RegExp(`<label[^>]*for="${id}"`).test(PAGE), `${id} needs a label`);
     }
     assert.equal(inputAttributes('ciso-email').type, 'email');
+    assert.equal(inputAttributes('nda-email').type, 'email');
   });
 
   test('round-trips through handleLeadIntake and shows the stored lead id', async () => {
-    const binds = [];
-    const prepared = [];
-    const env = {
-      LEADS_DB: {
-        prepare(sql) {
-          prepared.push(sql);
-          const stmt = { bind: (...values) => { binds.push(...values); return stmt; }, run: async () => ({ success: true }) };
-          return stmt;
-        },
-      },
-    };
-    let served;
-    const page = loadPage({
-      leadFetch: async (url, init) => {
-        const request = new Request(`https://pipefishlabs.io${url}`, {
-          method: init.method,
-          headers: { ...init.headers, Origin: 'https://pipefishlabs.io', 'CF-Connecting-IP': '203.0.113.7' },
-          body: init.body,
-        });
-        served = await handleLeadIntake(request, env, { waitUntil() {} }, { log() {} });
-        return jsonResponse(served.status, served.body);
-      },
-    });
+    const intake = realIntake();
+    const page = loadPage({ leadFetch: intake.leadFetch });
     await page.submit();
 
+    const { binds, prepared, served } = intake;
     assert.equal(served.status, 200);
     assert.deepEqual(prepared, [INSERT_LEAD_SQL]);
     const [id, , plan, name, email, company, phone, usecase, source] = binds;
@@ -318,5 +336,100 @@ describe('/trust/ CISO form: lead failure paths', () => {
     assert.equal(page.downloads.length, 0);
     assert.equal(page.button.disabled, false);
     assert.equal(page.button.innerHTML, ORIGINAL_BUTTON_LABEL);
+  });
+});
+
+describe('/trust/ mutual NDA form: lead intake', () => {
+  test('posts the lead format as a custom-plan request and passes the validator', async () => {
+    const page = loadPage();
+    await page.submitNda();
+
+    assert.equal(page.leadCalls.length, 1);
+    const [{ init, body }] = page.leadCalls;
+    assert.equal(init.method, 'POST');
+    assert.equal(init.headers['Content-Type'], 'application/json');
+    assert.deepEqual(Object.keys(body).sort(), ['company', 'email', 'name', 'plan', 'source', 'usecase']);
+    assert.deepEqual(
+      [body.name, body.email, body.company, body.plan, body.source],
+      ['Morgan Lee', 'Legal@Example.com', 'Enterprise Corp, LLC', 'custom', '/trust/'],
+    );
+    assert.match(body.usecase, /^Mutual NDA request/);
+
+    const result = validateLeadPayload(body);
+    assert.equal(result.ok, true, JSON.stringify(result.fields));
+  });
+
+  test('round-trips through handleLeadIntake and confirms with the stored reference', async () => {
+    const intake = realIntake();
+    const page = loadPage({ leadFetch: intake.leadFetch });
+    await page.submitNda();
+
+    assert.equal(intake.served.status, 200);
+    const [id, , plan, name, email, company, phone, usecase, source] = intake.binds;
+    assert.equal(id, intake.served.body.lead_id);
+    assert.deepEqual([plan, name, email, company, phone, source], ['custom', 'Morgan Lee', 'legal@example.com', 'Enterprise Corp, LLC', null, '/trust/']);
+    assert.match(usecase, /^Mutual NDA request/);
+
+    assert.equal(page.ndaFeedback.getAttribute('data-state'), 'ok');
+    assert.equal(page.ndaFeedback.style.display, 'block');
+    assert.equal(page.ndaFeedback.textContent, `✅ NDA request received (reference ${id}). Our team will follow up by email.`);
+    assert.equal(page.ndaForm.resets, 1);
+    assert.equal(page.ndaButton.disabled, false);
+  });
+
+  test('locks the button while the request is in flight', async () => {
+    let release;
+    const page = loadPage({
+      leadFetch: () => new Promise((resolve) => { release = () => resolve(jsonResponse(200, { status: 'success', lead_id: 'pfl_lead_aaaaaaaaaaaaaaaaaaaa' })); }),
+    });
+    const pending = page.submitNda();
+    assert.equal(page.ndaButton.disabled, true);
+    release();
+    await pending;
+    assert.equal(page.ndaButton.disabled, false);
+  });
+
+  test('renders user-supplied values as text, never as HTML', async () => {
+    const hostile = '<img src=x onerror=alert(1)>';
+    const page = loadPage({
+      ndaValues: { 'nda-name': hostile, 'nda-email': 'legal@example.com', 'nda-company': hostile },
+      leadFetch: () => jsonResponse(400, { status: 'error', error: 'validation_failed', fields: { name: 'invalid_characters' } }),
+    });
+    await page.submitNda();
+
+    assert.deepEqual(page.ndaFeedback.innerHTMLWrites, []);
+    assert.equal(page.ndaFeedback.children.length, 0);
+    assert.match(page.ndaFeedback.textContent, /Please check your name and submit again\./);
+  });
+
+  const failures = [
+    {
+      name: 'validation_failed uses the NDA form labels',
+      fetch: () => jsonResponse(400, { status: 'error', error: 'validation_failed', fields: { email: 'invalid_format', company: 'required' } }),
+      expect: /Please check your work email, company name and submit again\./,
+    },
+    { name: 'rate limited', fetch: () => jsonResponse(429, { status: 'error', error: 'rate_limited' }), expect: /Wait a minute/ },
+    { name: 'intake unavailable', fetch: () => jsonResponse(503, { status: 'error', error: 'lead_intake_unavailable' }), expect: /temporarily unavailable/ },
+    { name: 'network error', fetch: () => Promise.reject(new TypeError('Failed to fetch')), expect: /network request failed/ },
+    { name: '200 without a lead id', fetch: () => jsonResponse(200, { status: 'success' }), expect: /Unexpected response \(HTTP 200\)/ },
+  ];
+
+  for (const c of failures) {
+    test(`${c.name}: says "not recorded" and keeps the form filled in`, async () => {
+      const page = loadPage({ leadFetch: c.fetch });
+      await page.submitNda();
+
+      assert.equal(page.ndaFeedback.getAttribute('data-state'), 'warn');
+      assert.match(page.ndaFeedback.textContent, /^⚠️ Your NDA request was not recorded\. /);
+      assert.match(page.ndaFeedback.textContent, c.expect);
+      assert.doesNotMatch(page.ndaFeedback.textContent, /reference|received|inbox/i);
+      assert.equal(page.ndaForm.resets, 0);
+      assert.equal(page.ndaButton.disabled, false);
+    });
+  }
+
+  test('no longer promises a pre-signed NDA or an inbox delivery', () => {
+    assert.doesNotMatch(PAGE, /Pre-Signed|Check your inbox|NDA generated/i);
+    assert.match(PAGE, /<button type="submit" id="btn-nda"[^>]*>\s*🔒 Request Mutual NDA &rarr;\s*<\/button>/);
   });
 });
