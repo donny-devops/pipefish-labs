@@ -549,7 +549,7 @@ python sdk/mcp_server.py
               <label style="font-size:0.8rem;color:#8A99AD;font-weight:600;">HMAC-SHA256 SIGNING SECRET</label>
               <button onclick="regenerateSignature()" style="background:none;border:none;color:#00D4FF;font-size:0.75rem;cursor:pointer;text-decoration:underline;">Re-compute Signature</button>
             </div>
-            <input type="text" id="webhook-secret-input" value="whsec_pipefish_labs_default_edge_secret" style="width:100%;box-sizing:border-box;background:#06070C;border:1px solid rgba(255,255,255,0.12);border-radius:6px;color:#8A99AD;padding:7px 10px;font-family:monospace;font-size:0.8rem;outline:none;">
+            <input type="text" id="webhook-secret-input" value="whsec_sample_secret_replace_with_your_WEBHOOK_SECRET" title="Use the WEBHOOK_SECRET configured on your Worker. Unsigned or wrongly signed requests get HTTP 401." style="width:100%;box-sizing:border-box;background:#06070C;border:1px solid rgba(255,255,255,0.12);border-radius:6px;color:#8A99AD;padding:7px 10px;font-family:monospace;font-size:0.8rem;outline:none;">
             <div style="margin-top:6px;font-size:0.75rem;color:#8A99AD;font-family:monospace;word-break:break-all;">
               <span style="color:#E040FF;">X-PipeFish-Signature:</span> <span id="webhook-computed-sig" style="color:#27C93F;">Computing...</span>
             </div>

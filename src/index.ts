@@ -561,6 +561,26 @@ function jsonResponse(data: unknown, status = 200, customHeaders: Record<string,
   });
 }
 
+// Public plan names for lead emails. Keys match assets/pfl-booking.js; anything
+// else is dropped, so request input never reaches the email HTML.
+const LEAD_PLAN_NAMES: Record<string, string> = {
+  capture: "Capture",
+  "capture-recover": "Capture + Recover",
+  operations: "Operations",
+  custom: "Custom",
+};
+const LEGACY_LEAD_PLANS: Record<string, string> = {
+  starter: "capture",
+  growth: "capture-recover",
+  enterprise: "custom",
+};
+
+function normalizeLeadPlan(raw: unknown): string | null {
+  const key = String(raw ?? "").trim().toLowerCase();
+  const mapped = LEGACY_LEAD_PLANS[key] ?? key;
+  return Object.prototype.hasOwnProperty.call(LEAD_PLAN_NAMES, mapped) ? mapped : null;
+}
+
 function timingSafeEqual(a: string, b: string): boolean {
   if (a.length !== b.length) return false;
   let c = 0;
@@ -764,22 +784,27 @@ export default {
     }
 
     // 5c. Generic Inbound Webhook Handler (/api/v1/webhooks/:agent_key)
+    // Fails closed: every request must carry a valid X-PipeFish-Signature made with
+    // WEBHOOK_SECRET (comma-separated for rotation), and the endpoint refuses all
+    // traffic while that secret is unset. Authentication runs before any routing.
     if (url.pathname.startsWith("/api/v1/webhooks/") && !url.pathname.startsWith("/api/v1/webhooks/voice/") && request.method === "POST") {
+      const secret = env.WEBHOOK_SECRET ?? "";
+      if (!secret.split(",").some((s) => s.trim())) {
+        console.error(JSON.stringify({ level: "error", event: "webhook_secret_missing", path: url.pathname }));
+        return jsonResponse({ error: "Webhook intake is not configured" }, 503);
+      }
+
+      const rawBody = await request.text();
+      const sigHeader = request.headers.get("X-PipeFish-Signature") || request.headers.get("X-Signature");
+      const verification = await verifyHmacSha256(secret, rawBody, sigHeader);
+      if (!verification.valid) {
+        return jsonResponse({ error: "Unauthorized webhook payload", details: verification.reason }, 401);
+      }
+
       const rawKey = url.pathname.split("/").pop()?.toLowerCase() || "receptionist";
       const agentKey = resolveAgentKey(rawKey);
       if (!AGENT_CATALOG[agentKey]) {
         return jsonResponse({ error: `Invalid target agent node: ${rawKey}` }, 400);
-      }
-
-      const rawBody = await request.text();
-      const secret = env.WEBHOOK_SECRET || "whsec_pipefish_labs_default_edge_secret";
-      const sigHeader = request.headers.get("X-PipeFish-Signature") || request.headers.get("X-Signature");
-
-      if (sigHeader) {
-        const verification = await verifyHmacSha256(secret, rawBody, sigHeader);
-        if (!verification.valid) {
-          return jsonResponse({ error: "Unauthorized webhook payload", details: verification.reason }, 401);
-        }
       }
 
       let parsedPayload: Record<string, unknown> = {};
@@ -933,6 +958,8 @@ export default {
     if (url.pathname === "/api/v1/leads" && request.method === "POST") {
       try {
         const leadData = await request.json() as Record<string, any>;
+        const planKey = normalizeLeadPlan(leadData.plan ?? leadData.tier);
+        const planName = planKey ? LEAD_PLAN_NAMES[planKey] : null;
         const leadId = `pfl_lead_${crypto.randomUUID().substring(0, 8)}`;
         const timestamp = new Date().toISOString();
 
@@ -958,15 +985,14 @@ export default {
               body: JSON.stringify({
                 from: "PipeFish Labs <leads@pipefishlabs.io>",
                 to: [recipientEmail],
-                subject: `[Receipt ${receiptHash}] Technical Architecture Audit Confirmation — PipeFish Labs`,
+                subject: `[Receipt ${receiptHash}] Fit Call Request Received — PipeFish Labs`,
                 html: `
                   <div style="font-family:sans-serif;background:#06070C;color:#F0F4FF;padding:24px;border-radius:8px;">
-                    <h2 style="color:#00D4FF;">PipeFish Labs Enterprise Briefing Confirmed</h2>
-                    <p>Thank you for requesting an architecture review session for the <strong>${leadData.tier || "Growth"}</strong> tier.</p>
+                    <h2 style="color:#00D4FF;">Fit Call Request Received</h2>
+                    <p>Thanks for requesting a free 20-minute fit call${planName ? ` about the <strong>${planName}</strong> plan` : ""}. We'll email you to schedule it.</p>
                     <p><strong>Cryptographic Receipt Hash:</strong> <code>${receiptHash}</code></p>
                     <p><strong>Lead ID:</strong> <code>${leadId}</code></p>
-                    <p><a href="https://pipefishlabs.io/book-a-demo-contact/?intent=audit" style="display:inline-block;background:#E040FF;color:#06070C;padding:10px 20px;border-radius:6px;text-decoration:none;font-weight:bold;">Select Your Time on Cal.com &rarr;</a></p>
-                    <p style="color:#8A99AD;font-size:12px;">Zero-Data Retention (ZDR) Enclave Verified. NIST FIPS 203 PQC Encrypted.</p>
+                    <p><a href="https://pipefishlabs.io/book-a-demo-contact/?intent=fit" style="display:inline-block;background:#E040FF;color:#06070C;padding:10px 20px;border-radius:6px;text-decoration:none;font-weight:bold;">Pick a Time &rarr;</a></p>
                   </div>
                 `
               })
@@ -986,11 +1012,11 @@ export default {
           status: "success",
           lead_id: leadId,
           receipt_hash: receiptHash,
-          tier: leadData.tier || "growth",
-          estimated_ops: leadData.ops || 3000,
+          plan: planKey,
+          tier: planKey,
           timestamp,
-          message: "Technical scoping session reserved. Our engineering leads will reach out within 15 minutes.",
-          calendar_booking_url: "https://pipefishlabs.io/book-a-demo-contact/?intent=audit",
+          message: "Fit call request received. We'll email you to schedule it.",
+          calendar_booking_url: "https://pipefishlabs.io/book-a-demo-contact/?intent=fit",
           resend_dispatch: {
             status: resendStatus,
             message: resendMessage,

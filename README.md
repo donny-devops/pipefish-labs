@@ -156,7 +156,8 @@ global npm install is not required.
 
 Cloudflare **Workers Builds** is connected to this repository and deploys on
 every push to `main`. It runs the build command declared in `wrangler.jsonc`,
-so no build step needs configuring in the dashboard and no secrets are needed.
+so no build step needs configuring in the dashboard and no build secrets are needed.
+The Worker itself needs one runtime secret; see [Worker secrets](#worker-secrets).
 
 To deploy by hand instead:
 
@@ -173,6 +174,22 @@ Set both secrets below only if you want GitHub Actions to own the deploy:
 | --- | --- |
 | `CLOUDFLARE_API_TOKEN` | Token using the **Edit Cloudflare Workers** template, scoped to the `pipefishlabs.io` zone |
 | `CLOUDFLARE_ACCOUNT_ID` | Account ID from the Cloudflare dashboard sidebar |
+
+### Worker secrets
+
+| Secret | Used by | If unset |
+| --- | --- | --- |
+| `WEBHOOK_SECRET` | `POST /api/v1/webhooks/:agent_key` HMAC check (`X-PipeFish-Signature: t={unix_ts},v1={hex}`, where `v1` is HMAC-SHA256 of `{t}.{raw_body}`, with a 300 s window) | The endpoint fails closed: every request gets `503` |
+| `RESEND_API_KEY` | Lead confirmation email from `POST /api/v1/leads` | The email is skipped and reported as simulated |
+
+Set them on the Worker that serves the site, never in `wrangler.jsonc`:
+
+```bash
+npx wrangler secret put WEBHOOK_SECRET
+```
+
+`WEBHOOK_SECRET` accepts a comma-separated list during rotation. Requests without
+a valid signature get `401`.
 
 ### Notes on domains
 
