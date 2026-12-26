@@ -12,13 +12,14 @@ Capabilities:
 """
 
 import argparse
+import bisect
 import json
 import math
 import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 # Signing secrets the edge Worker reads with `wrangler secret put`. A literal value for any of
 # them in the repository is a leaked key, whatever its format.
@@ -26,20 +27,35 @@ _WORKER_SECRET_NAME = r"(?:WEBHOOK_SECRET|TWILIO_AUTH_TOKEN|VAPI_WEBHOOK_SECRET)
 
 _TYPE_ANNOTATION = r"[A-Za-z_][\w.]*(?:\[[^\]=]*\]|<[^>=]*>)?"
 
-WORKER_SECRET_LITERAL = re.compile(
-    # 1. A quoted literal after the name in code or config: `X || "..."`, `X ?? '...'`, `X = "..."`,
-    #    `X: "..."`, `X: string = "..."`, `X: Final[str] = "..."`, `getenv("X", "...")`,
-    #    `env["X"] = "..."`, `process.env['X'] || '...'`, `getenv("X") or "..."`. The value runs to
-    #    the matching quote, so rotation lists are kept whole.
+# Quoted literals and shell defaults, matched against the whole file so that a fallback split across
+# lines (`X ||` then `"..."` on the next line, a multi-line `getenv(` call) is still one match.
+WORKER_SECRET_QUOTED = re.compile(
+    # A quoted literal after the name: `X || "..."`, `X ?? '...'`, `X = "..."`, `X: "..."`,
+    # `X: string = "..."`, `X: Final[str] = "..."`, `getenv("X", "...")`, `env["X"] = "..."`,
+    # `process.env['X'] || '...'`, `getenv("X") or "..."`, including `b"..."`, `r'...'` and
+    # String.raw`...` literals. Escaped quotes stay inside the value, and the value runs to the
+    # closing quote, so rotation lists are kept whole.
     r"(?<![A-Za-z0-9_])" + _WORKER_SECRET_NAME + r"(?![A-Za-z0-9_])"
     r"['\"`]?[\])]?\s*"
-    r"(?::\s*" + _TYPE_ANNOTATION + r"(?:\s*\|\s*" + _TYPE_ANNOTATION + r")*\s*=(?!=)"
+    r"(?P<op>:\s*" + _TYPE_ANNOTATION + r"(?:\s*\|\s*" + _TYPE_ANNOTATION + r")*\s*=(?!=)"
     r"|\|\||\?\?|:=|=(?!=)|:|,|\bor\b)\s*"
-    r"(?P<quote>['\"`])(?P<quoted>(?:(?!(?P=quote)).)+)(?P=quote)"
-    # 2. An unquoted value at the start of a line: `X=...`, `export X=...`, `ENV X=...`, `X: ...`,
-    #    and YAML list items `- X=...` / `- "X=..."`. Members of a rotation list may be spaced
-    #    (`a, b`); `#` inside a value is kept, `#` after whitespace starts a comment.
-    r"|^(?:-\s+)?['\"]?(?:(?:export|set|ENV|ARG)\s+)?" + _WORKER_SECRET_NAME + r"\s*[=:]\s*"
+    r"(?:String\.raw|(?<![A-Za-z0-9_])(?:rb?|br?|u))?"
+    r"(?P<quote>['\"`])(?P<quoted>(?:\\.|(?!(?P=quote))[^\\\n])+)(?P=quote)"
+    # A shell parameter default anywhere: `${X:-...}`, `${X-...}`, `${X:=...}`, `${X=...}`.
+    # `${X:?message}` is an error message, not a value, and is not matched.
+    r"|\$\{" + _WORKER_SECRET_NAME + r":?[-=](?P<shell_default>[^}\n]+)\}",
+    re.IGNORECASE,
+)
+
+# Unquoted values, matched line by line: `X=...`, `export X=...`, `ENV X=...`, `X: ...`, YAML list
+# items `- X=...` / `- "X=..."`, and the same after other assignments on the line
+# (`ENV NODE_ENV=production X=...`, `NODE_ENV=production X=... node server.js`). Members of a
+# rotation list may be spaced (`a, b`); `#` inside a value is kept, `#` after whitespace starts a
+# comment. Only judged in configuration and shell files (see allows_bare_secret_values).
+WORKER_SECRET_BARE = re.compile(
+    r"^(?:-\s+)?['\"]?(?:(?:export|set|ENV|ARG)\s+)?"
+    r"(?:[A-Za-z_]\w*=(?:\"[^\"]*\"|'[^']*'|[^\s'\"]*)\s+)*"
+    + _WORKER_SECRET_NAME + r"\s*[=:]\s*"
     r"(?P<bare>[^\s'\"`;#,][^\s'\"`;,]*(?:\s*,\s*[^\s'\"`;#,][^\s'\"`;,]*)*)",
     re.IGNORECASE,
 )
@@ -55,7 +71,11 @@ _SECRET_REFERENCE = re.compile(
     r"|^(?:process\.env|import\.meta\.env|os\.environ|env|secrets|vars|inputs)\.\w+$",
     re.IGNORECASE,
 )
-_PLACEHOLDER = re.compile(r"^(?:x+|\*+|\.+)$|your[-_]|change[-_]?me|replace[-_]?me|redacted", re.IGNORECASE)
+_PLACEHOLDER = re.compile(
+    r"^(?:x+|\*+|\.+)$|your[-_\s]|change[-_\s]?me|replace[-_\s]?me|redacted|placeholder", re.IGNORECASE
+)
+# `${X:-default}` holds a literal default; `${X}` and `${X:-$Y}` stay references.
+_SHELL_DEFAULT = re.compile(r"^\$\{[A-Za-z_]\w*:?[-=](?P<default>[^}]*)\}$")
 
 # Unquoted values are literals only in configuration and shell files. In source code the same shape
 # is an expression (`webhook_secret = load_secret_from_vault()`), so bare values count only here.
@@ -77,24 +97,35 @@ def allows_bare_secret_values(rel_path: str) -> bool:
 
 
 def worker_secret_values(match: "re.Match[str]", rel_path: str) -> List[str]:
-    """Returns each secret-looking member of a WORKER_SECRET_LITERAL match found in `rel_path`.
+    """Returns each secret-looking member of a WORKER_SECRET_QUOTED / WORKER_SECRET_BARE match.
 
     The Worker splits these secrets on commas for rotation (`new,old`), so a literal can carry
-    several keys and is judged member by member. Any non-whitespace characters count, so digit-free,
-    snake-case and punctuation-bearing keys are caught; names, references and placeholders are not.
+    several keys and is judged member by member. Any characters count, so digit-free, snake-case and
+    punctuation-bearing keys are caught; names, references and placeholders are not. A value with
+    internal whitespace (a passphrase) counts after a fallback or assignment (`||`, `??`, `or`, `=`),
+    and after `:` only in configuration files: in source, `{X: "..."}` is as often a description.
     """
-    if match.group("quoted") is not None:
-        raw = match.group("quoted")
-    elif allows_bare_secret_values(rel_path):
-        raw = match.group("bare")
+    groups = match.groupdict()
+    allow_whitespace = False
+    if groups.get("quoted") is not None:
+        raw = groups["quoted"]
+        op = (groups.get("op") or "").strip()
+        allow_whitespace = op not in (":", ",") or (op == ":" and allows_bare_secret_values(rel_path))
+    elif groups.get("shell_default") is not None:
+        raw = groups["shell_default"]
+    elif groups.get("bare") is not None and allows_bare_secret_values(rel_path):
+        raw = groups["bare"]
     else:
         return []
+    shell_default = _SHELL_DEFAULT.match(raw.strip())
+    if shell_default:
+        raw = shell_default.group("default")
     values: List[str] = []
     for member in raw.split(","):
         member = member.strip()
         if (
             len(member) >= WORKER_SECRET_MIN_LENGTH
-            and not any(ch.isspace() for ch in member)
+            and (allow_whitespace or not any(ch.isspace() for ch in member))
             and not _SECRET_NAME_VALUE.match(member)
             and not _UPPER_ENV_VAR_NAME.match(member)
             and not _SECRET_REFERENCE.search(member)
@@ -102,6 +133,15 @@ def worker_secret_values(match: "re.Match[str]", rel_path: str) -> List[str]:
         ):
             values.append(member)
     return values
+
+
+def _match_value_start(match: "re.Match[str]") -> int:
+    """Offset of the value a match reports, so a multi-line match is reported on the value's line."""
+    groups = match.groupdict()
+    for name in ("quoted", "shell_default", "bare"):
+        if groups.get(name) is not None:
+            return match.start(name)
+    return match.start(1) if match.re.groups else match.start()
 
 
 PATTERNS: Dict[str, Dict[str, Any]] = {
@@ -123,8 +163,10 @@ PATTERNS: Dict[str, Dict[str, Any]] = {
         "description": "Webhook Signing Secret Literal (whsec_)"
     },
     "worker_secret_literal": {
-        # See WORKER_SECRET_LITERAL: quoted and unquoted values, bracketed names, rotation lists.
-        "regex": WORKER_SECRET_LITERAL,
+        # Quoted values and shell defaults are matched across the whole file (multi-line fallbacks);
+        # unquoted values line by line. Two passes, so an unquoted match cannot consume a quoted one.
+        "regex": WORKER_SECRET_BARE,
+        "file_regex": WORKER_SECRET_QUOTED,
         "extract": worker_secret_values,
         "severity": "CRITICAL",
         "description": "Worker Signing Secret Literal (WEBHOOK_SECRET / TWILIO_AUTH_TOKEN / VAPI_WEBHOOK_SECRET)"
@@ -263,42 +305,57 @@ class SecretScannerManager:
                     continue
 
                 try:
-                    with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-                        for line_idx, line in enumerate(f, start=1):
-                            line_str = line.strip()
-                            if not line_str:
-                                continue
-
-                            for rule_id, rule_info in PATTERNS.items():
-                                # Every match counts: an allowlisted fixture earlier on the line must
-                                # not hide a real secret that follows it.
-                                for match in rule_info["regex"].finditer(line_str):
-                                    extract = rule_info.get("extract")
-                                    if extract is not None:
-                                        candidates = extract(match, rel_path)
-                                    else:
-                                        candidates = [match.group(1) if match.groups() else match.group(0)]
-                                    for matched_val in candidates:
-                                        # Judge each matched value on its own: a fixture elsewhere on the
-                                        # line, in the same rotation list, or a "test" in the file path
-                                        # must not excuse a real secret.
-                                        if is_allowlisted(matched_val):
-                                            continue
-
-                                        findings.append(
-                                            SecretScanFinding(
-                                                file_path=rel_path,
-                                                line_num=line_idx,
-                                                rule_id=rule_id,
-                                                severity=rule_info["severity"],
-                                                desc=rule_info["description"],
-                                                snippet=matched_val
-                                            )
-                                        )
-                except Exception:
+                    text = file_path.read_text(encoding="utf-8", errors="ignore")
+                except OSError:
                     continue
+                findings.extend(self._scan_text(text, rel_path))
 
         return findings
+
+    @staticmethod
+    def _rule_matches(rule_info: Dict[str, Any], text: str) -> Iterator[Tuple[int, "re.Match[str]"]]:
+        """Yields (line number, match) for a rule: whole-file matches first, then per-line matches."""
+        file_regex = rule_info.get("file_regex")
+        if file_regex is not None:
+            line_starts = [0] + [m.end() for m in re.finditer("\n", text)]
+            for match in file_regex.finditer(text):
+                yield bisect.bisect_right(line_starts, _match_value_start(match)), match
+        for line_idx, line in enumerate(text.split("\n"), start=1):
+            line_str = line.strip()
+            if line_str:
+                # Every match counts: an allowlisted fixture earlier on the line must not hide a
+                # real secret that follows it.
+                for match in rule_info["regex"].finditer(line_str):
+                    yield line_idx, match
+
+    def _scan_text(self, text: str, rel_path: str) -> List[SecretScanFinding]:
+        file_findings: List[SecretScanFinding] = []
+        for rule_id, rule_info in PATTERNS.items():
+            extract = rule_info.get("extract")
+            seen: Set[Tuple[int, str]] = set()
+            for line_idx, match in self._rule_matches(rule_info, text):
+                if extract is not None:
+                    candidates = extract(match, rel_path)
+                else:
+                    candidates = [match.group(1) if match.groups() else match.group(0)]
+                for matched_val in candidates:
+                    # Judge each matched value on its own: a fixture elsewhere on the line, in the
+                    # same rotation list, or a "test" in the file path must not excuse a real secret.
+                    if is_allowlisted(matched_val) or (line_idx, matched_val) in seen:
+                        continue
+                    seen.add((line_idx, matched_val))
+                    file_findings.append(
+                        SecretScanFinding(
+                            file_path=rel_path,
+                            line_num=line_idx,
+                            rule_id=rule_id,
+                            severity=rule_info["severity"],
+                            desc=rule_info["description"],
+                            snippet=matched_val
+                        )
+                    )
+        file_findings.sort(key=lambda finding: finding.line_num)
+        return file_findings
 
     def install_git_hook(self) -> bool:
         """Installs the pre-commit secret scanning hook in .git/hooks/pre-commit"""

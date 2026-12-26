@@ -152,6 +152,69 @@ class TestSecretScannerManager(unittest.TestCase):
         self.assertNotIn(("config/.env", fixture), flagged)
         self.assertFalse(any("rotated" in snippet for _, snippet in flagged))
 
+    def test_worker_secret_escaped_prefixed_default_and_multiline_forms_are_detected(self):
+        # Values built at runtime so no secret-shaped literal is committed.
+        hex64, hex32 = "0123456789abcdef" * 4, "fedcba9876543210" * 2
+        escaped = 'ab\\"' + hex64
+        passphrase = " ".join(["long-correct", "horse", "battery", "staple", "83!"])
+        findings = self._scan_fixture({
+            "src/escaped.ts": f'const s = env.WEBHOOK_SECRET || "{escaped}";\n',
+            "sdk/prefixed.py": (
+                f'key = os.getenv("WEBHOOK_SECRET", b"{hex64}")\n'
+                f'raw = os.getenv("TWILIO_AUTH_TOKEN") or r"{hex32}"\n'
+            ),
+            "src/raw.ts": f"const s = env.VAPI_WEBHOOK_SECRET ?? String.raw`{hex64}`;\n",
+            "Dockerfile": f"ENV NODE_ENV=production TWILIO_AUTH_TOKEN={hex32}\n",
+            "scripts/env.sh": (
+                f"export NODE_ENV=production WEBHOOK_SECRET={hex64}\n"
+                f'export TWILIO_AUTH_TOKEN="${{TWILIO_AUTH_TOKEN:-{hex32}}}"\n'
+                f': "${{VAPI_WEBHOOK_SECRET:={hex64}}}"\n'
+            ),
+            # The name on the right-hand side must not let an unquoted match swallow the fallback.
+            "sdk/settings.py": f'WEBHOOK_SECRET = settings.WEBHOOK_SECRET or "{hex64}"\n',
+            "src/passphrase.ts": f'const s = env.VAPI_WEBHOOK_SECRET || "{passphrase}";\n',
+            "src/multiline.ts": f"const s = env.WEBHOOK_SECRET ||\n  \"{hex64}\";\n",
+            "sdk/multiline.py": f'TOKEN = os.getenv(\n    "TWILIO_AUTH_TOKEN",\n    "{hex32}",\n)\n',
+        })
+        flagged = {(f.file_path, f.snippet) for f in findings if f.rule_id == "worker_secret_literal"}
+        expected = {
+            ("src/escaped.ts", escaped),
+            ("sdk/prefixed.py", hex64),
+            ("sdk/prefixed.py", hex32),
+            ("src/raw.ts", hex64),
+            ("Dockerfile", hex32),
+            ("scripts/env.sh", hex64),
+            ("scripts/env.sh", hex32),
+            ("sdk/settings.py", hex64),
+            ("src/passphrase.ts", passphrase),
+            ("src/multiline.ts", hex64),
+            ("sdk/multiline.py", hex32),
+        }
+        self.assertEqual(expected - flagged, set())
+        # A multi-line match is reported on the line that holds the value.
+        lines = {f.file_path: f.line_num for f in findings if f.rule_id == "worker_secret_literal"}
+        self.assertEqual(lines["src/multiline.ts"], 2)
+        self.assertEqual(lines["sdk/multiline.py"], 3)
+        # `export ...=${X:-...}` unquoted yields the default once, not once per pass.
+        unquoted_default = self._scan_fixture({"scripts/a.sh": f"export WEBHOOK_SECRET=${{WEBHOOK_SECRET:-{hex64}}}\n"})
+        self.assertEqual([f.snippet for f in unquoted_default if f.rule_id == "worker_secret_literal"], [hex64])
+
+    def test_worker_secret_references_prose_and_error_messages_are_not_flagged(self):
+        findings = self._scan_fixture({
+            "scripts/env.sh": (
+                'export WEBHOOK_SECRET="${WEBHOOK_SECRET}"\n'
+                'export TWILIO_AUTH_TOKEN="${TWILIO_AUTH_TOKEN:-$FALLBACK_TWILIO_TOKEN}"\n'
+                ': "${VAPI_WEBHOOK_SECRET:?missing-vapi-webhook-secret}"\n'
+            ),
+            # Descriptions keyed by the name, and prose defaults passed as arguments, are not values.
+            "src/help.ts": 'const help = { WEBHOOK_SECRET: "HMAC key for the generic webhook receiver" };\n',
+            "sdk/help.py": 'key = os.getenv("WEBHOOK_SECRET", "HMAC key used for signing")\n',
+            "src/placeholder.ts": 'const WEBHOOK_SECRET = "your secret goes here";\n',
+            "src/required.ts": 'const REQUIRED = [\n  "WEBHOOK_SECRET",\n  "TWILIO_AUTH_TOKEN",\n];\n',
+        })
+        flagged = [(f.file_path, f.snippet) for f in findings if f.rule_id == "worker_secret_literal"]
+        self.assertEqual(flagged, [])
+
     def test_worker_secret_names_without_literal_values_are_not_flagged(self):
         findings = self._scan_fixture({
             "src/index.ts": (
