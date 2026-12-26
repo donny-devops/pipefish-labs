@@ -35,6 +35,7 @@ const TWILIO_VECTORS = {
   jsonBodyHash: 'be39a68db5f65f0b27609877c1efa02b2946ed928b172ce864493805cf72496f',
   json: 'PteSG2ZZmHHG5AB1yYP4NSweNlY=',
   legacyQuery: 'CzJAmTlt8es7ZSwCBDh54kTHdmM=',
+  legacyQueryWithPort: 'Oddkfcwi4bLDfmxMJBwtSTNRhPs=',
 };
 
 const VAPI_PAYLOAD = JSON.stringify({
@@ -231,6 +232,13 @@ describe('Twilio voice webhook: accepts genuine Twilio requests', () => {
     const url = `${TWILIO_URL}?path=a/b:c@d&tag=x&path=z`;
     assert.notEqual(twilioSign(url, FORM_PARAMS), TWILIO_VECTORS.legacyQuery, 'vector must not match the raw URL');
     await assertTwiml(twilioRequest(formBody(FORM_PARAMS), { 'X-Twilio-Signature': TWILIO_VECTORS.legacyQuery }, url));
+  });
+
+  test('query signed in the legacy form over a URL with an explicit :443 is accepted', async () => {
+    // Signed over https://pipefishlabs.io:443/...?path=a%2Fb%3Ac%40d&path=z&tag=x: the port and the
+    // legacy query encoding must survive together in one candidate.
+    const url = `${TWILIO_URL}?path=a/b:c@d&tag=x&path=z`;
+    await assertTwiml(twilioRequest(formBody(FORM_PARAMS), { 'X-Twilio-Signature': TWILIO_VECTORS.legacyQueryWithPort }, url));
   });
 
   test('either token is accepted while rotating to the secondary auth token', async () => {

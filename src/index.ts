@@ -669,20 +669,24 @@ function webhookUnauthorized(provider: string, path: string, requestRef: string,
 /**
  * Re-encodes a URL's query the way Node's legacy `querystring` module does (values grouped by name in
  * first-seen order, each component percent-encoded), which Twilio's backend uses for some URLs.
+ * Everything before the query is kept verbatim: re-serializing through `URL` would drop an explicit
+ * default port such as `:443`, losing the port-plus-legacy-query form.
  */
 function withLegacyQuerystring(rawUrl: string): string {
-  const parsed = new URL(rawUrl);
-  if (!parsed.search) return rawUrl;
+  const queryStart = rawUrl.indexOf("?");
+  if (queryStart === -1) return rawUrl;
+  const fragmentStart = rawUrl.indexOf("#", queryStart);
+  const rawQuery = rawUrl.slice(queryStart + 1, fragmentStart === -1 ? undefined : fragmentStart);
+  if (!rawQuery) return rawUrl;
   const grouped = new Map<string, string[]>();
-  for (const [name, value] of parsed.searchParams) {
+  for (const [name, value] of new URLSearchParams(rawQuery)) {
     if (!grouped.has(name)) grouped.set(name, []);
     grouped.get(name)!.push(value);
   }
   const query = [...grouped]
     .flatMap(([name, values]) => values.map((v) => `${encodeURIComponent(name)}=${encodeURIComponent(v)}`))
     .join("&");
-  parsed.search = "";
-  return `${parsed.toString()}?${query}`;
+  return `${rawUrl.slice(0, queryStart)}?${query}`;
 }
 
 /**

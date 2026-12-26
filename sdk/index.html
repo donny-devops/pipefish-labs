@@ -545,13 +545,12 @@ python sdk/mcp_server.py
           </div>
 
           <div>
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-              <label style="font-size:0.8rem;color:#8A99AD;font-weight:600;">HMAC-SHA256 SIGNING SECRET</label>
-              <button onclick="regenerateSignature()" style="background:none;border:none;color:#00D4FF;font-size:0.75rem;cursor:pointer;text-decoration:underline;">Re-compute Signature</button>
+            <label style="display:block;font-size:0.8rem;color:#8A99AD;margin-bottom:6px;font-weight:600;">HMAC-SHA256 SIGNATURE (SIGNED LOCALLY)</label>
+            <div id="webhook-signing-note" style="background:#06070C;border:1px solid rgba(255,255,255,0.12);border-radius:6px;color:#8A99AD;padding:7px 10px;font-size:0.78rem;line-height:1.5;">
+              Your <code>WEBHOOK_SECRET</code> never enters this page. The exported code reads it from your own environment and signs <code>&lt;t&gt;.&lt;body&gt;</code>. Dispatching from here sends the request unsigned, so the edge answers 401 (503 while no secret is configured).
             </div>
-            <input type="text" id="webhook-secret-input" value="" placeholder="Paste your WEBHOOK_SECRET (never shipped in this page)" autocomplete="off" spellcheck="false" style="width:100%;box-sizing:border-box;background:#06070C;border:1px solid rgba(255,255,255,0.12);border-radius:6px;color:#8A99AD;padding:7px 10px;font-family:monospace;font-size:0.8rem;outline:none;">
             <div style="margin-top:6px;font-size:0.75rem;color:#8A99AD;font-family:monospace;word-break:break-all;">
-              <span style="color:#E040FF;">X-PipeFish-Signature:</span> <span id="webhook-computed-sig" style="color:#27C93F;">Computing...</span>
+              <span style="color:#E040FF;">X-PipeFish-Signature:</span> <span id="webhook-computed-sig" style="color:#27C93F;">t=&lt;unix_seconds&gt;,v1=&lt;hex HMAC-SHA256($WEBHOOK_SECRET, "t.body")&gt;</span>
             </div>
           </div>
 
@@ -1113,38 +1112,16 @@ SDKs: Python <span class="t-success">v2.4.0</span> · TypeScript <span class="t-
 
   let currentPresetKey = 'twilio';
   let currentExportLang = 'curl';
-  let currentSignature = '';
+  // The signing secret is never collected here: this page loads third-party analytics, and anything
+  // typed into it is readable by those scripts. Exported code signs locally from WEBHOOK_SECRET.
+  const VOICE_ROUTE_PREFIX = '/api/v1/webhooks/voice/';
 
-  async function computeHmacSignature(secret, body) {
-    if (!secret) return '';
-    try {
-      const ts = Math.floor(Date.now() / 1000);
-      const enc = new TextEncoder();
-      const signedPayload = `${ts}.${body}`;
-      const key = await window.crypto.subtle.importKey(
-        'raw',
-        enc.encode(secret),
-        { name: 'HMAC', hash: 'SHA-256' },
-        false,
-        ['sign']
-      );
-      const signatureBytes = await window.crypto.subtle.sign('HMAC', key, enc.encode(signedPayload));
-      const hashHex = Array.from(new Uint8Array(signatureBytes))
-        .map(b => b.toString(16).padStart(2, '0'))
-        .join('');
-      return `t=${ts},v1=${hashHex}`;
-    } catch {
-      return '';
-    }
-  }
-
-  async function regenerateSignature() {
-    const secret = document.getElementById('webhook-secret-input').value;
-    const body = document.getElementById('webhook-payload-body').value;
+  function regenerateSignature() {
+    const url = document.getElementById('webhook-endpoint-url').value;
     const sigSpan = document.getElementById('webhook-computed-sig');
-    sigSpan.textContent = 'Computing...';
-    currentSignature = await computeHmacSignature(secret, body);
-    sigSpan.textContent = currentSignature || 'Not signed. Enter your WEBHOOK_SECRET above; unsigned requests to /api/v1/webhooks/:agent_key are rejected with 401.';
+    sigSpan.textContent = url.startsWith(VOICE_ROUTE_PREFIX)
+      ? 'Not used: voice routes accept only carrier-signed requests (X-Twilio-Signature / X-Vapi-Secret).'
+      : 't=<unix_seconds>,v1=<hex HMAC-SHA256($WEBHOOK_SECRET, "t.body")>';
     updateCodeSnippet();
   }
 
@@ -1158,7 +1135,7 @@ SDKs: Python <span class="t-success">v2.4.0</span> · TypeScript <span class="t-
     if (preset) {
       document.getElementById('webhook-endpoint-url').value = preset.url;
       document.getElementById('webhook-payload-body').value = preset.body;
-      await regenerateSignature();
+      regenerateSignature();
     }
   };
 
@@ -1201,77 +1178,112 @@ SDKs: Python <span class="t-success">v2.4.0</span> · TypeScript <span class="t-
     const contentType = isJson ? 'application/json' : 'application/x-www-form-urlencoded';
     const pre = document.getElementById('code-snippet-pre');
     if (!pre) return;
-    const snippetSignature = currentSignature || 't=<unix_seconds>,v1=<hex_hmac_sha256_of_t.body>';
+    const isVoiceRoute = url.startsWith(VOICE_ROUTE_PREFIX);
+    const voiceNote = isVoiceRoute
+      ? 'NOTE: voice routes accept only carrier-signed requests (X-Twilio-Signature / X-Vapi-Secret); this X-PipeFish-Signature sample gets 401 there.'
+      : '';
+    const bodyLiteral = JSON.stringify(body);
 
     if (currentExportLang === 'curl') {
-      pre.textContent = `curl -X POST "https://pipefishlabs.io${url}" \\
+      pre.textContent = `${voiceNote ? `# ${voiceNote}\n` : ''}# Signs locally: export WEBHOOK_SECRET in your shell first. It never leaves your machine.
+body='${body.replace(/'/g, "'\\''")}'
+ts=$(date +%s)
+sig=$(printf '%s.%s' "$ts" "$body" | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" | sed 's/^.*= //')
+
+curl -X POST "https://pipefishlabs.io${url}" \\
   -H "Content-Type: ${contentType}" \\
-  -H "X-PipeFish-Signature: ${snippetSignature}" \\
+  -H "X-PipeFish-Signature: t=$ts,v1=$sig" \\
   -H "X-Client-ID: developer_sandbox" \\
-  --data '${body.replace(/'/g, "'\\''")}'`;
+  --data "$body"`;
     } else if (currentExportLang === 'node') {
-      pre.textContent = `// Node.js 18+ Native Fetch
+      pre.textContent = `${voiceNote ? `// ${voiceNote}\n` : ''}// Node.js 18+ (ESM). Reads WEBHOOK_SECRET from the environment and signs the exact bytes sent.
+import crypto from 'node:crypto';
+
 const url = 'https://pipefishlabs.io${url}';
-const payload = ${isJson ? body : `'${body}'`};
+const body = ${bodyLiteral};
+const ts = Math.floor(Date.now() / 1000);
+const v1 = crypto.createHmac('sha256', process.env.WEBHOOK_SECRET).update(\`\${ts}.\${body}\`).digest('hex');
 
 const response = await fetch(url, {
   method: 'POST',
   headers: {
     'Content-Type': '${contentType}',
-    'X-PipeFish-Signature': '${snippetSignature}',
+    'X-PipeFish-Signature': \`t=\${ts},v1=\${v1}\`,
     'X-Client-ID': 'developer_sandbox'
   },
-  body: ${isJson ? 'JSON.stringify(payload)' : 'payload'}
+  body
 });
 
 const result = await ${isJson ? 'response.json()' : 'response.text()'};
 console.log('Edge Status:', response.status);
 console.log('Result:', result);`;
     } else if (currentExportLang === 'python') {
-      pre.textContent = `# Python 3.10+ Requests SDK Integration
+      pre.textContent = `${voiceNote ? `# ${voiceNote}\n` : ''}# Python 3.10+. Reads WEBHOOK_SECRET from the environment and signs the exact bytes sent.
+import hashlib
+import hmac
+import os
+import time
+
 import requests
 
 url = "https://pipefishlabs.io${url}"
+body = ${bodyLiteral}
+ts = int(time.time())
+v1 = hmac.new(os.environ["WEBHOOK_SECRET"].encode(), f"{ts}.{body}".encode(), hashlib.sha256).hexdigest()
+
 headers = {
     "Content-Type": "${contentType}",
-    "X-PipeFish-Signature": "${snippetSignature}",
+    "X-PipeFish-Signature": f"t={ts},v1={v1}",
     "X-Client-ID": "developer_sandbox"
 }
-payload = ${isJson ? body : `"""${body}"""`}
 
-response = requests.post(url, headers=headers, ${isJson ? 'json=payload' : 'data=payload'}, timeout=10)
+response = requests.post(url, headers=headers, data=body.encode(), timeout=10)
 print(f"Status: {response.status_code}")
 print(response.text)`;
     } else if (currentExportLang === 'go') {
-      pre.textContent = `// Go 1.21+ Standard Library HTTP Client
+      pre.textContent = `${voiceNote ? `// ${voiceNote}\n` : ''}// Go 1.21+. Reads WEBHOOK_SECRET from the environment and signs the exact bytes sent.
 package main
 
 import (
 \t"bytes"
+\t"crypto/hmac"
+\t"crypto/sha256"
+\t"encoding/hex"
 \t"fmt"
 \t"io"
 \t"net/http"
+\t"os"
+\t"strconv"
+\t"time"
 )
 
 func main() {
 \turl := "https://pipefishlabs.io${url}"
 \tpayload := []byte(\`${body.replace(/`/g, '` + "`" + `')}\`)
 
-\treq, _ := http.NewRequest("POST", url, bytes.NewBuffer(payload))
+\tts := strconv.FormatInt(time.Now().Unix(), 10)
+\tmac := hmac.New(sha256.New, []byte(os.Getenv("WEBHOOK_SECRET")))
+\tmac.Write([]byte(ts + "."))
+\tmac.Write(payload)
+\tsignature := "t=" + ts + ",v1=" + hex.EncodeToString(mac.Sum(nil))
+
+\treq, err := http.NewRequest("POST", url, bytes.NewBuffer(payload))
+\tif err != nil {
+\t\tpanic(err)
+\t}
 \treq.Header.Set("Content-Type", "${contentType}")
-\treq.Header.Set("X-PipeFish-Signature", "${snippetSignature}")
+\treq.Header.Set("X-PipeFish-Signature", signature)
 \treq.Header.Set("X-Client-ID", "developer_sandbox")
 
-\tclient := &http.Client{}
-\tresp, err := client.Do(req)
+\tresp, err := http.DefaultClient.Do(req)
 \tif err != nil {
 \t\tpanic(err)
 \t}
 \tdefer resp.Body.Close()
 
-\tbody, _ := io.ReadAll(resp.Body)
+\trespBody, _ := io.ReadAll(resp.Body)
 \tfmt.Printf("HTTP Status: %d\\n", resp.StatusCode)
-\tfmt.Println(string(body))
+\tfmt.Println(string(respBody))
 }`;
     }
   }
@@ -1315,7 +1327,6 @@ func main() {
         method: 'POST',
         headers: {
           'Content-Type': contentType,
-          ...(currentSignature ? { 'X-PipeFish-Signature': currentSignature } : {}),
           'X-Client-ID': 'interactive_sandbox'
         },
         body: body

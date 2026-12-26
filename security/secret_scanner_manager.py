@@ -31,6 +31,13 @@ PATTERNS: Dict[str, Dict[str, Any]] = {
         "severity": "CRITICAL",
         "description": "PipeFish Webhook HMAC Secret"
     },
+    "webhook_signing_secret_literal": {
+        # A bare whsec_ value in any syntax: `x || "whsec_..."`, `value="whsec_..."`, `'whsec_...'`.
+        # The keyed rule above only fires when a separator follows the name, so it misses these forms.
+        "regex": re.compile(r'(?<![A-Za-z0-9_])(whsec_[A-Za-z0-9_\-]{16,})'),
+        "severity": "CRITICAL",
+        "description": "Webhook Signing Secret Literal (whsec_)"
+    },
     "openai_api_key": {
         "regex": re.compile(r'\b(sk-[a-zA-Z0-9]{48})\b'),
         "severity": "CRITICAL",

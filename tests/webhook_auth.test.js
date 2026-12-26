@@ -228,6 +228,15 @@ describe('Webhook signing secret never ships in source or config', () => {
     });
   }
 
+  test('sdk/index.html never collects or uses a signing secret (the page loads third-party analytics)', () => {
+    const html = fs.readFileSync(path.join(ROOT, 'sdk/index.html'), 'utf-8');
+    assert.match(html, /googletagmanager\.com/, 'precondition: the SDK page loads Google Tag Manager / gtag.js');
+    const secretFields = [...html.matchAll(/<(?:input|textarea)\b[^>]*>/gi)].map((m) => m[0]).filter((tag) => /secret/i.test(tag));
+    assert.deepEqual(secretFields, [], 'no form field on an analytics-enabled page may ask for a secret');
+    assert.ok(!/subtle\.(?:importKey|sign)\b/.test(html), 'the page must not compute HMACs in the browser; snippets sign locally');
+    assert.ok(!/['"]X-PipeFish-Signature['"]\s*:\s*currentSignature/.test(html), 'dispatch must not attach a page-computed signature');
+  });
+
   test('wrangler.jsonc does not define WEBHOOK_SECRET as a plain-text var', () => {
     const content = fs.readFileSync(path.join(ROOT, 'wrangler.jsonc'), 'utf-8');
     assert.ok(!content.includes('WEBHOOK_SECRET'), 'WEBHOOK_SECRET must be set with `wrangler secret put`, not in vars');
