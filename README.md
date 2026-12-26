@@ -178,10 +178,12 @@ Set both secrets below only if you want GitHub Actions to own the deploy:
 
 ### Lead intake (`POST /api/v1/leads`)
 
-The booking drawer posts here. The Worker checks the origin, rate-limits per IP
-and per address (Cloudflare Rate Limiting bindings), validates every field
-against fixed length caps and the plan allowlist (`capture`, `capture-recover`,
-`operations`, `custom`), and writes the lead to the `LEADS_DB` D1 database. It
+The booking drawer and the CISO audit package form on `/trust/` (filed as plan
+`custom`, with the selected frameworks in `usecase`) post here. The Worker
+checks the origin, rate-limits per IP and per address (Cloudflare Rate
+Limiting bindings), validates every field against fixed length caps and the
+plan allowlist (`capture`, `capture-recover`, `operations`, `custom`), and
+writes the lead to the `LEADS_DB` D1 database. It
 answers `200 {"status":"success","lead_id":"pfl_lead_…"}` only after that write
 succeeds; anything else is a non-2xx JSON error and the drawer shows its email
 fallback. The submitter is never emailed. When `RESEND_API_KEY` is set, the team

@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Leads are written to D1 (`LEADS_DB`, schema in `db/d1/migrations/`) before success is returned. If D1 is unavailable, success requires the team notification to be accepted; otherwise the endpoint returns `503`. Success responses no longer carry the decorative `receipt_hash` or echo the submitted address.
 
 ### Changed
+- `/trust/` CISO audit package form: sends the new lead format (`name`, `email`, `company`, `plan: "custom"`, `usecase` listing the selected frameworks, package ID and seal, `source`) and gains the required Name field, with length caps that match the server. The banner shows the real `lead_id` only after the edge confirms the write, and says plainly when the request was not recorded. It no longer fabricates a `0xLEAD…` receipt, and user values are rendered with `textContent` instead of `innerHTML` (DOM XSS). Covered by `tests/trust_ciso_form.test.js`, which checks the page's payload against the real validator and handler.
 - `scripts/verify_live_edge.{js,py}` check the leads endpoint with a payload that must fail validation, so production checks no longer create leads.
 
 ### Removed

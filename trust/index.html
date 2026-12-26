@@ -293,19 +293,23 @@
 
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;margin-bottom:16px;">
           <div>
-            <label style="font-size:11px;font-weight:700;color:var(--text-strong);text-transform:uppercase;font-family:var(--fm);display:block;margin-bottom:4px;">CISO / Security Lead Work Email</label>
-            <input type="email" id="ciso-email" required placeholder="ciso@enterprise.com" style="width:100%;box-sizing:border-box;background:rgba(4,6,12,0.9);border:1px solid var(--border);border-radius:6px;padding:9px 12px;color:#FFF;font-size:13px;">
+            <label for="ciso-name" style="font-size:11px;font-weight:700;color:var(--text-strong);text-transform:uppercase;font-family:var(--fm);display:block;margin-bottom:4px;">Your Name</label>
+            <input type="text" id="ciso-name" name="name" required maxlength="120" autocomplete="name" placeholder="Jordan Rivera" style="width:100%;box-sizing:border-box;background:rgba(4,6,12,0.9);border:1px solid var(--border);border-radius:6px;padding:9px 12px;color:#FFF;font-size:13px;">
           </div>
           <div>
-            <label style="font-size:11px;font-weight:700;color:var(--text-strong);text-transform:uppercase;font-family:var(--fm);display:block;margin-bottom:4px;">Organization Name</label>
-            <input type="text" id="ciso-company" required placeholder="Global Enterprise Inc." style="width:100%;box-sizing:border-box;background:rgba(4,6,12,0.9);border:1px solid var(--border);border-radius:6px;padding:9px 12px;color:#FFF;font-size:13px;">
+            <label for="ciso-email" style="font-size:11px;font-weight:700;color:var(--text-strong);text-transform:uppercase;font-family:var(--fm);display:block;margin-bottom:4px;">CISO / Security Lead Work Email</label>
+            <input type="email" id="ciso-email" name="email" required maxlength="254" autocomplete="email" placeholder="ciso@enterprise.com" style="width:100%;box-sizing:border-box;background:rgba(4,6,12,0.9);border:1px solid var(--border);border-radius:6px;padding:9px 12px;color:#FFF;font-size:13px;">
+          </div>
+          <div>
+            <label for="ciso-company" style="font-size:11px;font-weight:700;color:var(--text-strong);text-transform:uppercase;font-family:var(--fm);display:block;margin-bottom:4px;">Organization Name</label>
+            <input type="text" id="ciso-company" name="company" required maxlength="160" autocomplete="organization" placeholder="Global Enterprise Inc." style="width:100%;box-sizing:border-box;background:rgba(4,6,12,0.9);border:1px solid var(--border);border-radius:6px;padding:9px 12px;color:#FFF;font-size:13px;">
           </div>
         </div>
 
         <button type="submit" id="btn-gen-ciso" class="btn btn-p" style="font-size:13px;padding:12px 24px;font-weight:800;background:linear-gradient(90deg, #00D4FF, #E040FF);border:none;color:#04060C;display:inline-flex;align-items:center;gap:8px;cursor:pointer;border-radius:6px;">
           ⚡ Compile &amp; Download Cryptographically Sealed Audit Package (.json)
         </button>
-        <div id="ciso-receipt-banner" style="display:none;margin-top:14px;padding:12px;background:rgba(0,255,102,0.1);border:1px solid rgba(0,255,102,0.3);border-radius:6px;font-size:12px;color:var(--green);font-family:var(--fm);"></div>
+        <div id="ciso-receipt-banner" role="status" aria-live="polite" style="display:none;margin-top:14px;padding:12px;background:rgba(0,255,102,0.1);border:1px solid rgba(0,255,102,0.3);border-radius:6px;font-size:12px;color:var(--green);font-family:var(--fm);"></div>
       </form>
     </div>
 
@@ -386,16 +390,147 @@
       document.getElementById('nda-form').reset();
     }
 
+    const LEADS_ENDPOINT = '/api/v1/leads';
+
+    // Framework labels recorded with the lead so the team knows what was requested.
+    const CISO_FRAMEWORK_LABELS = {
+      soc2: 'SOC 2 Type II control matrix',
+      hipaa: 'HIPAA & HITECH ZDR enclave policy',
+      nist: 'NIST SP 800-207 zero-trust mapping',
+      pqc: 'Post-quantum whitepaper (FIPS 203)',
+      sbom: 'CycloneDX v1.5 SBOM',
+      openapi: 'OpenAPI 3.1.0 security & RBAC spec'
+    };
+
+    const CISO_FIELD_LABELS = { name: 'name', email: 'work email', company: 'organization name' };
+
+    const CISO_BANNER_TONES = {
+      ok: { background: 'rgba(0,255,102,0.1)', border: '1px solid rgba(0,255,102,0.3)', color: 'var(--green)' },
+      warn: { background: 'rgba(255,184,0,0.1)', border: '1px solid rgba(255,184,0,0.35)', color: '#FFB800' },
+      error: { background: 'rgba(255,77,79,0.1)', border: '1px solid rgba(255,77,79,0.35)', color: '#FF4D4F' }
+    };
+
+    // Lead intake contract (src/leads.ts): name, email, company and an allowlisted plan are required.
+    // A compliance package request is an enterprise engagement, so it is filed under the "custom" plan.
+    function buildCisoLeadPayload(details) {
+      const frameworks = Object.keys(CISO_FRAMEWORK_LABELS)
+        .filter(function (key) { return details.selectedDocs[key]; })
+        .map(function (key) { return CISO_FRAMEWORK_LABELS[key]; });
+      return {
+        name: details.name,
+        email: details.email,
+        company: details.company,
+        plan: 'custom',
+        usecase: [
+          'CISO compliance audit package download.',
+          'Frameworks: ' + (frameworks.length ? frameworks.join('; ') : 'none selected'),
+          'Package: ' + details.packageId,
+          'SHA-256 seal: ' + details.sealHash
+        ].join('\n'),
+        source: window.location.pathname
+      };
+    }
+
+    // Resolves to { recorded: true, leadId } only when the edge confirms the write.
+    async function submitCisoLead(payload) {
+      let res;
+      try {
+        res = await fetch(LEADS_ENDPOINT, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+      } catch (err) {
+        console.warn('Lead request failed', err);
+        return { recorded: false, status: 0, error: 'network_error', fields: {} };
+      }
+      let data = null;
+      try {
+        data = await res.json();
+      } catch (err) {
+        data = null;
+      }
+      if (res.ok && data && data.status === 'success' && typeof data.lead_id === 'string' && data.lead_id) {
+        return { recorded: true, leadId: data.lead_id };
+      }
+      return {
+        recorded: false,
+        status: res.status,
+        error: data && typeof data.error === 'string' ? data.error : 'unexpected_response',
+        fields: data && data.fields && typeof data.fields === 'object' ? data.fields : {}
+      };
+    }
+
+    function leadFailureMessage(result) {
+      if (result.error === 'validation_failed') {
+        const labels = Object.keys(result.fields)
+          .filter(function (field) { return Object.prototype.hasOwnProperty.call(CISO_FIELD_LABELS, field); })
+          .map(function (field) { return CISO_FIELD_LABELS[field]; });
+        return labels.length
+          ? 'Please check your ' + labels.join(', ') + ' and submit again.'
+          : 'Please check your details and submit again.';
+      }
+      if (result.status === 429) return 'Too many requests from this network. Wait a minute and submit again.';
+      if (result.status === 503) return 'Our intake service is temporarily unavailable. Please submit again shortly.';
+      if (result.error === 'network_error') return 'The network request failed. Check your connection and submit again.';
+      return 'Unexpected response (HTTP ' + result.status + '). Please submit again shortly.';
+    }
+
+    // Builds the banner from text nodes only: user-supplied values are never parsed as HTML.
+    function renderCisoBanner(banner, tone, rows) {
+      const palette = CISO_BANNER_TONES[tone];
+      banner.style.background = palette.background;
+      banner.style.border = palette.border;
+      banner.style.color = palette.color;
+      banner.setAttribute('data-state', tone);
+      const nodes = rows.map(function (parts, index) {
+        const row = document.createElement('div');
+        if (index === 0) {
+          row.style.fontWeight = '800';
+          row.style.fontSize = '13px';
+          row.style.marginBottom = '4px';
+        } else {
+          row.style.marginTop = '4px';
+          row.style.wordBreak = 'break-all';
+        }
+        parts.forEach(function (part) {
+          const span = document.createElement(part.strong ? 'strong' : 'span');
+          span.textContent = part.text;
+          if (part.color) span.style.color = part.color;
+          row.appendChild(span);
+        });
+        return row;
+      });
+      banner.replaceChildren(...nodes);
+      banner.style.display = 'block';
+    }
+
     async function generateCisoPackage(e) {
       e.preventDefault();
       const btn = document.getElementById('btn-gen-ciso');
-      const email = document.getElementById('ciso-email').value;
-      const comp = document.getElementById('ciso-company').value;
       const banner = document.getElementById('ciso-receipt-banner');
 
       const originalBtnText = btn.innerHTML;
       btn.innerHTML = '⏳ Computing Cryptographic Attestation Seal...';
       btn.disabled = true;
+
+      try {
+        await compileCisoPackage(banner);
+      } catch (err) {
+        console.warn('CISO package generation failed', err);
+        renderCisoBanner(banner, 'error', [
+          [{ text: 'Could not generate the audit package in this browser. Please retry or use the downloads below.', strong: true }]
+        ]);
+      } finally {
+        btn.innerHTML = originalBtnText;
+        btn.disabled = false;
+      }
+    }
+
+    async function compileCisoPackage(banner) {
+      const name = document.getElementById('ciso-name').value.trim();
+      const email = document.getElementById('ciso-email').value.trim();
+      const comp = document.getElementById('ciso-company').value.trim();
 
       const selectedDocs = {
         soc2: document.getElementById('chk-soc2')?.checked ?? true,
@@ -413,6 +548,7 @@
       const cisoPackage = {
         "$schema": "https://pipefishlabs.io/schemas/ciso-audit-package-v2.json",
         package_id: packageId,
+        recipient_name: name,
         recipient_organization: comp,
         recipient_email: email,
         issued_at: now,
@@ -508,27 +644,16 @@
       const sealHash = "0x" + hashArray.map(b => b.toString(16).padStart(2, "0")).join("").toUpperCase();
       cisoPackage.cryptographic_integrity_seal = sealHash;
 
-      // Notify edge lead endpoint
-      let leadReceipt = "0xLEAD" + Math.random().toString(16).substring(2, 10).toUpperCase();
-      try {
-        const leadRes = await fetch("/api/v1/leads", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            name: comp,
-            work_email: email,
-            tier: "ciso_compliance_download",
-            ops: 10000,
-            seal_hash: sealHash
-          })
-        });
-        if (leadRes.ok) {
-          const leadData = await leadRes.json();
-          if (leadData.receipt_hash) leadReceipt = leadData.receipt_hash;
-        }
-      } catch (err) {
-        console.warn("Lead dispatch handled", err);
-      }
+      // Record the request with the edge lead intake. The package itself is generated
+      // locally, so the download does not depend on the write; the banner reports it honestly.
+      const lead = await submitCisoLead(buildCisoLeadPayload({
+        name: name,
+        email: email,
+        company: comp,
+        selectedDocs: selectedDocs,
+        packageId: packageId,
+        sealHash: sealHash
+      }));
 
       // Trigger client-side file download
       const finalJson = JSON.stringify(cisoPackage, null, 2);
@@ -543,17 +668,23 @@
       document.body.removeChild(dlLink);
       URL.revokeObjectURL(dlUrl);
 
-      // Display confirmation banner
-      banner.style.display = "block";
-      banner.innerHTML = `
-        <div style="font-weight:800;font-size:13px;margin-bottom:4px;">✅ Audit Package Generated &amp; Downloaded Successfully!</div>
-        <div>Organization: <strong>${comp}</strong> · Email: <strong>${email}</strong></div>
-        <div style="margin-top:6px;word-break:break-all;">SHA-256 Seal: <span style="color:var(--cyan);">${sealHash}</span></div>
-        <div style="margin-top:4px;">Lead Receipt: <span style="color:var(--magenta);">${leadReceipt}</span></div>
-      `;
-
-      btn.innerHTML = originalBtnText;
-      btn.disabled = false;
+      const details = [
+        [{ text: 'Organization: ' }, { text: comp, strong: true }, { text: ' · Email: ' }, { text: email, strong: true }],
+        [{ text: 'SHA-256 Seal: ' }, { text: sealHash, color: 'var(--cyan)' }]
+      ];
+      if (lead.recorded) {
+        renderCisoBanner(banner, 'ok', [
+          [{ text: '✅ Audit package generated and downloaded. Request recorded.' }],
+          ...details,
+          [{ text: 'Lead reference: ' }, { text: lead.leadId, color: 'var(--magenta)' }]
+        ]);
+      } else {
+        renderCisoBanner(banner, 'warn', [
+          [{ text: '⚠️ Audit package downloaded, but your request was not recorded.' }],
+          [{ text: leadFailureMessage(lead) }],
+          ...details
+        ]);
+      }
     }
   </script>
 </body>
