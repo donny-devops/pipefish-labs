@@ -31,7 +31,7 @@ const JSON_BODY = '{"CallSid":"CA1234567890ABCDE","CallStatus":"completed","From
 const TWILIO_VECTORS = {
   form: 'x/8gbOiJoMAelh1zOE3rZiqIiC0=',
   formSignedWithPort: 'dRo71iONxdY8uHYTSX9X63AmjTw=',
-  multiValue: '3TvuwdHiWEyQGrxtYpnxTKftvbE=',
+  multiValue: 'RdT4qR6JkpCuBull9sEYRFr/Snc=',
   jsonBodyHash: 'be39a68db5f65f0b27609877c1efa02b2946ed928b172ce864493805cf72496f',
   json: 'PteSG2ZZmHHG5AB1yYP4NSweNlY=',
   legacyQuery: 'CzJAmTlt8es7ZSwCBDh54kTHdmM=',
@@ -219,7 +219,7 @@ describe('Twilio voice webhook: accepts genuine Twilio requests', () => {
   });
 
   test('repeated parameters are signed with sorted distinct values (twilio-node vector)', async () => {
-    const params = { CallSid: 'CA1', Digits: ['9', '1', '9'], From: '+1' };
+    const params = { CallSid: 'CA1', CallStatus: 'ringing', Digits: ['9', '1', '9'], From: '+1' };
     await assertTwiml(twilioRequest(formBody(params), { 'X-Twilio-Signature': TWILIO_VECTORS.multiValue }));
   });
 
@@ -280,6 +280,82 @@ describe('Twilio voice webhook: accepts genuine Twilio requests', () => {
     await assertTwiml(twilioRequest(formBody(FORM_PARAMS), { 'X-Twilio-Signature': TWILIO_VECTORS.form }), rotatingEnv);
     const oldSig = twilioSign(TWILIO_URL, FORM_PARAMS, TWILIO_PREVIOUS_TOKEN);
     await assertTwiml(twilioRequest(formBody(FORM_PARAMS), { 'X-Twilio-Signature': oldSig }), rotatingEnv);
+  });
+});
+
+describe('Twilio voice webhook: rejects signed callbacks it cannot route unambiguously', () => {
+  // X-Twilio-Signature covers the concatenation of sorted name+value pairs, with no separator. So the
+  // same signature also verifies a body whose characters are moved between a name and its value, or
+  // between neighbouring parameters, and it does not cover the order of a repeated name's values.
+  // twilio-node's validateRequest accepts these bodies too, so the handler must refuse to guess.
+  const env = { TWILIO_AUTH_TOKEN: TWILIO_TOKEN };
+
+  async function assertInvalidCallback(request, reason) {
+    const res = await worker.fetch(request, env, EXEC_CTX);
+    assert.equal(res.status, 400);
+    assert.match(res.headers.get('Content-Type') ?? '', /application\/json/, 'a rejection must not render TwiML');
+    assert.equal(res.headers.get('X-PipeFish-Agent'), null, 'a rejected callback must not be routed');
+    const json = await res.json();
+    assert.equal(json.error, 'Invalid Twilio callback');
+    assert.match(json.details, reason);
+    const event = loggedEvents().find((e) => e.event === 'webhook.payload_rejected');
+    assert.ok(event, 'expected a structured webhook.payload_rejected warning');
+    assert.equal(event.provider, 'twilio');
+    assert.equal(event.status, 400);
+    assert.match(event.reason, reason);
+  }
+
+  const encoded = (pairs) => pairs.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
+
+  test('a CallStatus name/value boundary moved under the same signature is rejected', async () => {
+    const split = { CallSid: FORM_PARAMS.CallSid, 'CallStatusno-': 'answer', From: FORM_PARAMS.From, To: FORM_PARAMS.To };
+    assert.equal(twilioSign(TWILIO_URL, split), TWILIO_VECTORS.form, 'the genuine signature must still verify');
+    await assertInvalidCallback(twilioRequest(formBody(split), { 'X-Twilio-Signature': TWILIO_VECTORS.form }), /CallStatus/);
+  });
+
+  test('a CallStatus folded into the CallSid value under the same signature is rejected', async () => {
+    const merged = { CallSid: `${FORM_PARAMS.CallSid}CallStatus${FORM_PARAMS.CallStatus}`, From: FORM_PARAMS.From, To: FORM_PARAMS.To };
+    assert.equal(twilioSign(TWILIO_URL, merged), TWILIO_VECTORS.form, 'the genuine signature must still verify');
+    await assertInvalidCallback(twilioRequest(formBody(merged), { 'X-Twilio-Signature': TWILIO_VECTORS.form }), /CallStatus/);
+  });
+
+  test('repeated CallStatus values, whose order the signature does not cover, are rejected', async () => {
+    const signature = twilioSign(TWILIO_URL, { ...FORM_PARAMS, CallStatus: ['no-answer', 'completed'] });
+    for (const order of [['completed', 'no-answer'], ['no-answer', 'completed']]) {
+      const body = encoded([['CallSid', FORM_PARAMS.CallSid], ...order.map((v) => ['CallStatus', v]), ['From', FORM_PARAMS.From], ['To', FORM_PARAMS.To]]);
+      await assertInvalidCallback(twilioRequest(body, { 'X-Twilio-Signature': signature }), /CallStatus/);
+    }
+  });
+
+  test('repeated CallSid values are rejected', async () => {
+    const params = { ...FORM_PARAMS, CallSid: ['CA1111', 'CA2222'] };
+    const body = encoded([['CallSid', 'CA2222'], ['CallSid', 'CA1111'], ['CallStatus', 'no-answer'], ['From', FORM_PARAMS.From], ['To', FORM_PARAMS.To]]);
+    await assertInvalidCallback(twilioRequest(body, { 'X-Twilio-Signature': twilioSign(TWILIO_URL, params) }), /CallSid/);
+  });
+
+  test('a signed form with no CallStatus, or an unknown one, is rejected', async () => {
+    const missing = { CallSid: FORM_PARAMS.CallSid, From: FORM_PARAMS.From };
+    await assertInvalidCallback(twilioRequest(formBody(missing), { 'X-Twilio-Signature': twilioSign(TWILIO_URL, missing) }), /CallStatus/);
+    const unknown = { ...FORM_PARAMS, CallStatus: 'no-answerCalled' };
+    await assertInvalidCallback(twilioRequest(formBody(unknown), { 'X-Twilio-Signature': twilioSign(TWILIO_URL, unknown) }), /CallStatus/);
+  });
+
+  test('a signed form with no CallSid, or one that is not a call SID, is rejected', async () => {
+    const missing = { CallStatus: 'no-answer', From: FORM_PARAMS.From };
+    await assertInvalidCallback(twilioRequest(formBody(missing), { 'X-Twilio-Signature': twilioSign(TWILIO_URL, missing) }), /CallSid/);
+    const malformed = { ...FORM_PARAMS, CallSid: 'CA12 34' };
+    await assertInvalidCallback(twilioRequest(formBody(malformed), { 'X-Twilio-Signature': twilioSign(TWILIO_URL, malformed) }), /CallSid/);
+  });
+
+  test('an empty signed body is rejected instead of being routed with defaults', async () => {
+    await assertInvalidCallback(twilioRequest('', { 'X-Twilio-Signature': twilioSign(TWILIO_URL, {}) }), /CallStatus/);
+  });
+
+  test('a signed bodySHA256 JSON body without routing fields, or that is not JSON, is rejected', async () => {
+    for (const body of ['{"CallSid":"CA0123456789ABCDEF","From":"+14158675309"}', '{"CallSid":"CA01","CallStatus":7}', 'CallStatus=no-answer']) {
+      const url = `${TWILIO_URL}?bodySHA256=${crypto.createHash('sha256').update(body).digest('hex')}`;
+      await assertInvalidCallback(twilioRequest(body, { 'X-Twilio-Signature': twilioSign(url, {}) }, url, 'application/json'), /CallStatus|JSON/);
+    }
   });
 });
 

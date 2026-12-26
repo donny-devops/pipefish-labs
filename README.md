@@ -243,7 +243,7 @@ the same way: `503` while their secret is unset, `401` unless it verifies.
 
 | Route | Worker secret | What is checked |
 | --- | --- | --- |
-| `POST /api/v1/webhooks/voice/twilio` | `TWILIO_AUTH_TOKEN` | `X-Twilio-Signature`: HMAC-SHA1 of the full webhook URL plus the sorted form parameters, keyed with the auth token. JSON bodies must carry a signed `bodySHA256` query parameter that matches the body. |
+| `POST /api/v1/webhooks/voice/twilio` | `TWILIO_AUTH_TOKEN` | `X-Twilio-Signature`: HMAC-SHA1 of the full webhook URL plus the sorted form parameters, keyed with the auth token. JSON bodies must carry a signed `bodySHA256` query parameter that matches the body. A verified callback also needs exactly one known `CallStatus` and one `CallSid`, or it gets `400`. |
 | `POST /api/v1/webhooks/voice/vapi` | `VAPI_WEBHOOK_SECRET` | The server URL secret, sent by Vapi as `X-Vapi-Secret` (or `Authorization: Bearer <secret>`), compared in constant time. `X-Vapi-Secret` wins when both are sent. |
 
 ```bash

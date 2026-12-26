@@ -686,6 +686,70 @@ function webhookUnauthorized(provider: string, path: string, requestRef: string,
   return jsonResponse({ error: "Unauthorized webhook payload", details: reason }, 401);
 }
 
+/** Logs and answers an authenticated webhook request whose payload cannot be processed unambiguously. */
+function webhookPayloadRejected(provider: string, path: string, requestRef: string, error: string, reason: string): Response {
+  logEvent("warn", "webhook.payload_rejected", { provider, path, request_ref: requestRef, reason, status: 400 });
+  return jsonResponse({ error, details: reason }, 400);
+}
+
+/** Call statuses Twilio sends to voice webhooks and status callbacks. */
+const TWILIO_CALL_STATUSES: ReadonlySet<string> = new Set([
+  "queued", "initiated", "ringing", "in-progress", "completed", "busy", "failed", "no-answer", "canceled",
+]);
+const TWILIO_MISSED_CALL_STATUSES: ReadonlySet<string> = new Set(["busy", "no-answer", "failed", "canceled"]);
+/** Twilio call SIDs are "CA" followed by 32 hex digits; any letters or digits after "CA" are accepted. */
+const TWILIO_CALL_SID = /^CA[0-9A-Za-z]{1,62}$/;
+
+type TwilioRouting = { ok: true; callStatus: string; callSid: string } | { ok: false; reason: string };
+
+/**
+ * Reads the fields that route a verified Twilio callback, refusing anything it would have to guess at.
+ *
+ * The body is parsed the way it was signed, never by the unsigned Content-Type: a signed bodySHA256
+ * means a JSON body; without one, verification only passes form-encoded or empty bodies.
+ *
+ * X-Twilio-Signature covers sorted name+value pairs concatenated with no separator, and only the
+ * sorted distinct values of a repeated name. One signature therefore also verifies
+ * `CallStatusno-=answer`, `CallSid=CA…CallStatusno-answer`, or repeated values in another order, and
+ * twilio-node's validateRequest accepts them too. Each of those leaves CallStatus missing, repeated or
+ * outside Twilio's set, so requiring exactly one known CallStatus and one well-formed CallSid means a
+ * valid signature is only ever routed the way Twilio sent the call.
+ */
+function readTwilioRouting(rawBody: string, signedAsJson: boolean): TwilioRouting {
+  let statuses: unknown[];
+  let sids: unknown[];
+  if (signedAsJson) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawBody);
+    } catch {
+      return { ok: false, reason: "body signed through bodySHA256 is not JSON" };
+    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { ok: false, reason: "body signed through bodySHA256 is not a JSON object" };
+    }
+    const fields = parsed as Record<string, unknown>;
+    statuses = Object.hasOwn(fields, "CallStatus") ? [fields.CallStatus] : [];
+    sids = Object.hasOwn(fields, "CallSid") ? [fields.CallSid] : [];
+  } else {
+    const form = new URLSearchParams(rawBody);
+    statuses = form.getAll("CallStatus");
+    sids = form.getAll("CallSid");
+  }
+
+  if (statuses.length !== 1) return { ok: false, reason: statuses.length === 0 ? "CallStatus missing" : "CallStatus repeated" };
+  const callStatus = statuses[0];
+  if (typeof callStatus !== "string" || !TWILIO_CALL_STATUSES.has(callStatus)) {
+    return { ok: false, reason: "CallStatus is not a Twilio call status" };
+  }
+  if (sids.length !== 1) return { ok: false, reason: sids.length === 0 ? "CallSid missing" : "CallSid repeated" };
+  const callSid = sids[0];
+  if (typeof callSid !== "string" || !TWILIO_CALL_SID.test(callSid)) {
+    return { ok: false, reason: "CallSid is not a Twilio call SID" };
+  }
+  return { ok: true, callStatus, callSid };
+}
+
 /**
  * Re-encodes a URL's query the way Node's legacy `querystring` module does, which Twilio's backend
  * uses for some URLs: `querystring.parse` collects values into a plain object, so names come out in
@@ -974,33 +1038,13 @@ export default {
         return webhookUnauthorized("twilio", url.pathname, requestRef, verification.reason);
       }
 
+      const routing = readTwilioRouting(rawBody, url.searchParams.get("bodySHA256") !== null);
+      if (!routing.ok) {
+        return webhookPayloadRejected("twilio", url.pathname, requestRef, "Invalid Twilio callback", routing.reason);
+      }
+
       try {
-        let from = "+15550192834";
-        let to = "+18005550199";
-        let callStatus = "completed";
-        let callSid = `CA${crypto.randomUUID().replace(/-/g, "").slice(0, 32)}`;
-
-        // Parse the way the body was signed, not the way the unsigned Content-Type labels it: a signed
-        // bodySHA256 means a JSON body; without one, verification only passes form-encoded or empty bodies.
-        const signedAsJson = url.searchParams.get("bodySHA256") !== null;
-        if (!signedAsJson) {
-          const form = new URLSearchParams(rawBody);
-          from = form.get("From") || from;
-          to = form.get("To") || to;
-          callStatus = (form.get("CallStatus") || callStatus).toLowerCase();
-          callSid = form.get("CallSid") || callSid;
-        } else {
-          try {
-            const bodyJson = JSON.parse(rawBody) as Record<string, unknown>;
-            from = String(bodyJson.From || from);
-            to = String(bodyJson.To || to);
-            callStatus = String(bodyJson.CallStatus || callStatus).toLowerCase();
-            callSid = String(bodyJson.CallSid || callSid);
-          } catch {}
-        }
-
-        const isMissed = ["busy", "no-answer", "failed", "canceled"].includes(callStatus);
-        const targetKey = isMissed ? "missedcalltextback" : "receptionist";
+        const targetKey = TWILIO_MISSED_CALL_STATUSES.has(routing.callStatus) ? "missedcalltextback" : "receptionist";
 
         // Generate TwiML XML response
         const twiml = `<?xml version="1.0" encoding="UTF-8"?>
@@ -1014,7 +1058,7 @@ export default {
           headers: {
             "Content-Type": "text/xml; charset=utf-8",
             "X-PipeFish-Agent": targetKey,
-            "X-PipeFish-CallSid": callSid,
+            "X-PipeFish-CallSid": routing.callSid,
             "X-PipeFish-ZDR": "enclave-active",
             ...CORS_HEADERS,
             ...SECURITY_HEADERS,

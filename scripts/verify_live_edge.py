@@ -71,7 +71,7 @@ def test_endpoints():
 
     # 4. Twilio Voice Webhook (X-Twilio-Signature)
     tw_url = f'{base}/api/v1/webhooks/voice/twilio'
-    tw_params = {'From': '+14155552671', 'CallSid': 'CAtest123'}
+    tw_params = {'From': '+14155552671', 'CallSid': 'CAtest123', 'CallStatus': 'ringing'}
     twilio_token = first_secret(os.environ.get('TWILIO_AUTH_TOKEN'))
     tw_headers = {'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'TwilioProxy/1.1'}
     if twilio_token:

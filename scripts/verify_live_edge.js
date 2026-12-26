@@ -68,7 +68,7 @@ export async function testEndpoints() {
 
   // 4. Twilio Voice Webhook (X-Twilio-Signature)
   const twUrl = `${base}/api/v1/webhooks/voice/twilio`;
-  const twParams = new URLSearchParams({ From: '+14155552671', CallSid: 'CAtest123' });
+  const twParams = new URLSearchParams({ From: '+14155552671', CallSid: 'CAtest123', CallStatus: 'ringing' });
   const twilioToken = firstSecret(process.env.TWILIO_AUTH_TOKEN);
   const twHeaders = { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'TwilioProxy/1.1' };
   if (twilioToken) twHeaders['X-Twilio-Signature'] = twilioSignature(twilioToken, twUrl, twParams);
