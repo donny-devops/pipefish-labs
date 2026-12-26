@@ -5,6 +5,23 @@ All notable changes to the PipeFish Labs autonomous multi-agent platform and SDK
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- **Services & Pricing (`/services-solutions/`)**: Rebuilt around three offers, Capture (AI receptionist and missed-call text-back), Recover (Revenue Recovery Engine) and Control (Operations Approval Desk), with Control Plane Lite included in every plan.
+- **Pricing reset**: Replaced the Starter/Growth/Enterprise swarm tiers, price ranges and "unlimited" scope with setup fee + capped monthly plans (Capture $499, Capture + Recover $899, Operations $1,499, Custom from $2,500), founding setup pricing for the first five deployments, a module price table and starting prices for the advanced and custom catalog.
+- **Booking drawer**: Consolidated the three copies (`/`, `/services-solutions/`, `/demo/`) into `assets/pfl-booking.js`, the single source of plan prices. A failed `/api/v1/leads` request now shows an error with a contact fallback instead of a fabricated confirmation.
+- **Fit call**: The free 90-minute architecture audit CTAs now offer a free 20-minute fit call; custom work starts with a $750 paid discovery, credited toward implementation.
+- **Chatbot pricing replies** (`index.html`, `src/index.ts`) quote the new plans.
+
+### Removed
+- ASaaS savings calculator (headcount-savings estimates) and the Lemon Squeezy checkout links tied to the retired tiers.
+- Aggregate outcome claims ($240K average savings, 87%/78% reductions, 4.2x, 99.99%, $1.4M+) from the homepage and benefits page, replaced with offer facts.
+
+### Added
+- `tests/test_plan_catalog.py`: keeps the static plan table and JSON-LD in sync with `assets/pfl-booking.js` and blocks retired tiers and claims.
+- `tests/pfl_booking.test.js`: drawer behaviour, including the failure path.
+
 ## [2.4.0] — 2026-09-02
 
 ### Added

@@ -1228,7 +1228,7 @@ export default {
             } else if (lower.includes("zdr") || lower.includes("retention") || lower.includes("enclave") || lower.includes("leak") || lower.includes("privacy")) {
               agentReply = "All payload states execute strictly inside RAM-only AWS Nitro and Intel SGX confidential enclaves with NIST FIPS 203 post-quantum encryption and guaranteed zero-byte disk retention.";
             } else if (lower.includes("price") || lower.includes("pricing") || lower.includes("cost") || lower.includes("asaas") || lower.includes("tier")) {
-              agentReply = "Our Agent-Swarm-as-a-Service pricing starts at $2,500 monthly for the Starter Tier up to $8,500 for Enterprise Autonomous swarms, scaling predictably with your task volume.";
+              agentReply = "Plans start with Capture at $499/month plus a one-time setup fee ($750 founding, $1,500 standard). Capture + Recover is $899/month, and Operations, which adds an Approval Desk workflow, is $1,499/month. Custom work starts with a $750 paid discovery, credited toward implementation. Founding pricing covers our first five deployments. Full details: pipefishlabs.io/services-solutions/#pricing";
             } else if (lower.includes("carrier") || lower.includes("twilio") || lower.includes("vapi") || lower.includes("phone") || lower.includes("call")) {
               agentReply = "Our edge gateway connects natively to Twilio, Vapi, and Retell webhooks, streaming sub-250 millisecond voice responses and automated missed call text-back sequences.";
             } else if (lower.includes("mcp") || lower.includes("connector") || lower.includes("claude") || lower.includes("cursor")) {
