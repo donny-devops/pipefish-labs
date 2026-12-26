@@ -17,7 +17,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const MIGRATION = fs.readFileSync(path.join(ROOT, 'db', 'd1', 'migrations', '0001_create_leads.sql'), 'utf-8');
+const MIGRATIONS_DIR = path.join(ROOT, 'db', 'd1', 'migrations');
+// Every migration, in order, as wrangler applies them.
+const MIGRATION = fs.readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql')).sort()
+  .map((f) => fs.readFileSync(path.join(MIGRATIONS_DIR, f), 'utf-8')).join('\n');
 
 const leads = await import(pathToFileURL(path.join(ROOT, 'src', 'leads.ts')).href);
 const worker = (await import(pathToFileURL(path.join(ROOT, 'src', 'index.ts')).href)).default;
@@ -57,8 +60,8 @@ function createD1({ failWith } = {}) {
           return {
             async run() {
               if (failWith) throw failWith;
-              sqlite.prepare(query).run(...values);
-              return { success: true, meta: {} };
+              const info = sqlite.prepare(query).run(...values);
+              return { success: true, meta: { changes: Number(info.changes) } };
             },
           };
         },
@@ -622,6 +625,77 @@ describe('Lead intake: logging', () => {
       assert.equal(serialised.includes(value), false, `log output leaked "${value}"`);
     }
     assert.ok(logs.some((entry) => entry.event === 'lead_accepted'));
+  });
+});
+
+describe('Lead retention: purgeExpiredLeads', () => {
+  const NOW = new Date('2026-12-26T12:00:00.000Z');
+  const DAY = 86_400_000;
+
+  function seed(db, entries) {
+    for (const [id, ageDays] of entries) {
+      const createdAt = new Date(NOW.getTime() - ageDays * DAY).toISOString();
+      db.prepare(leads.INSERT_LEAD_SQL)
+        .bind(id, createdAt, 'capture', 'Jane Doe', 'jane@example.com', 'Acme', null, null, '/')
+        .run();
+    }
+  }
+
+  test('LEADS_RETENTION_DAYS accepts 1-365 and falls back to 90 otherwise', () => {
+    const cases = [
+      [undefined, 90], ['', 90], ['90', 90], ['30', 30], [' 7 ', 7], ['1', 1], ['365', 365],
+      ['0', 90], ['366', 90], ['-5', 90], ['12.5', 90], ['1e2', 90], ['abc', 90], ['0030', 90],
+    ];
+    for (const [raw, expected] of cases) {
+      assert.equal(leads.leadRetentionDays({ LEADS_RETENTION_DAYS: raw }), expected, JSON.stringify(raw));
+    }
+  });
+
+  test('deletes rows older than the window and keeps the rest', async () => {
+    const db = createD1();
+    seed(db, [
+      ['pfl_lead_old00001', 200], ['pfl_lead_old00002', 91], ['pfl_lead_edge0001', 89.999],
+      ['pfl_lead_new00001', 30], ['pfl_lead_new00002', 0],
+    ]);
+    const logs = [];
+    const result = await leads.purgeExpiredLeads({ LEADS_DB: db, LEADS_RETENTION_DAYS: '90' }, { now: () => NOW, log: (e) => logs.push(e) });
+
+    assert.deepEqual(result, { cutoff: '2026-09-27T12:00:00.000Z', retentionDays: 90, purged: 2 });
+    assert.deepEqual(db.rows().map((r) => r.id).sort(), ['pfl_lead_edge0001', 'pfl_lead_new00001', 'pfl_lead_new00002']);
+    assert.deepEqual(logs, [{ level: 'info', event: 'lead_purge_completed', retention_days: 90, cutoff: '2026-09-27T12:00:00.000Z', purged: 2 }]);
+  });
+
+  test('honours a shorter configured window', async () => {
+    const db = createD1();
+    seed(db, [['pfl_lead_a0000001', 8], ['pfl_lead_b0000001', 6]]);
+    const result = await leads.purgeExpiredLeads({ LEADS_DB: db, LEADS_RETENTION_DAYS: '7' }, { now: () => NOW, log: () => {} });
+    assert.equal(result.purged, 1);
+    assert.deepEqual(db.rows().map((r) => r.id), ['pfl_lead_b0000001']);
+  });
+
+  test('skips with a warning when LEADS_DB is not bound', async () => {
+    const logs = [];
+    assert.equal(await leads.purgeExpiredLeads({}, { log: (e) => logs.push(e) }), null);
+    assert.equal(logs[0].event, 'lead_purge_skipped');
+  });
+
+  test('logs and rethrows a D1 failure so the cron run is marked failed', async () => {
+    const logs = [];
+    const db = createD1({ failWith: new Error('D1_ERROR: database is locked') });
+    await assert.rejects(leads.purgeExpiredLeads({ LEADS_DB: db }, { now: () => NOW, log: (e) => logs.push(e) }), /database is locked/);
+    assert.equal(logs[0].level, 'error');
+    assert.equal(logs[0].event, 'lead_purge_failed');
+  });
+
+  test('the Worker scheduled handler runs the purge', async (t) => {
+    t.mock.method(console, 'log', () => {});
+    const db = createD1();
+    seed(db, [['pfl_lead_stale001', 400]]);
+    const pending = [];
+    const ctx = { waitUntil: (promise) => pending.push(promise), passThroughOnException() {} };
+    await worker.scheduled({ cron: '0 */6 * * *', scheduledTime: Date.now() }, { LEADS_DB: db }, ctx);
+    await Promise.all(pending);
+    assert.equal(db.rows().length, 0);
   });
 });
 

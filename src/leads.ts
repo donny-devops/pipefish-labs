@@ -50,6 +50,8 @@ export interface LeadEnv {
   LEADS_NOTIFY_TO?: string;
   /** Verified Resend sender for lead notifications. */
   LEADS_NOTIFY_FROM?: string;
+  /** Days a lead row is kept before the scheduled purge deletes it (1–365, default 90). */
+  LEADS_RETENTION_DAYS?: string;
 }
 
 export interface LeadLogEntry {
@@ -570,4 +572,71 @@ export async function handleLeadIntake(
     body: { status: "success", lead_id: record.id, plan: record.plan },
     headers: { ...NO_STORE_HEADERS },
   };
+}
+
+// ------------------------------------------------------------------------------
+// Retention: lead rows are a documented contact-data exception to ZDR. They are
+// kept only long enough to reply, then deleted by the Worker's scheduled handler.
+// ------------------------------------------------------------------------------
+
+export const LEAD_RETENTION_DAYS_DEFAULT = 90;
+export const LEAD_RETENTION_DAYS_MAX = 365;
+// created_at is an ISO-8601 UTC string, so lexical order is chronological.
+// Served by idx_leads_created_at (db/d1/migrations/0002_leads_retention_index.sql).
+export const PURGE_EXPIRED_LEADS_SQL = "DELETE FROM leads WHERE created_at < ?1";
+
+export interface LeadPurgeResult {
+  cutoff: string;
+  retentionDays: number;
+  /** Rows deleted, or null when the D1 result did not report a count. */
+  purged: number | null;
+}
+
+/** Parses LEADS_RETENTION_DAYS; anything other than an integer in 1–365 falls back to the default. */
+export function leadRetentionDays(env: Pick<LeadEnv, "LEADS_RETENTION_DAYS">): number {
+  const raw = env.LEADS_RETENTION_DAYS?.trim();
+  if (!raw || !/^[0-9]{1,3}$/.test(raw)) return LEAD_RETENTION_DAYS_DEFAULT;
+  const days = Number(raw);
+  return days >= 1 && days <= LEAD_RETENTION_DAYS_MAX ? days : LEAD_RETENTION_DAYS_DEFAULT;
+}
+
+function changedRows(result: unknown): number | null {
+  if (typeof result !== "object" || result === null) return null;
+  const meta = (result as { meta?: unknown }).meta;
+  if (typeof meta !== "object" || meta === null) return null;
+  const changes = (meta as { changes?: unknown }).changes;
+  return typeof changes === "number" && Number.isFinite(changes) ? changes : null;
+}
+
+/**
+ * Deletes leads older than the retention window. Returns null when no D1 binding is
+ * configured. A D1 failure is logged and rethrown so the cron run is marked failed.
+ */
+export async function purgeExpiredLeads(
+  env: LeadEnv,
+  deps: Pick<LeadIntakeDeps, "now" | "log"> = {},
+): Promise<LeadPurgeResult | null> {
+  const log = deps.log ?? consoleLog;
+  if (!env.LEADS_DB) {
+    log({ level: "warn", event: "lead_purge_skipped", reason: "LEADS_DB binding not configured" });
+    return null;
+  }
+  const retentionDays = leadRetentionDays(env);
+  const now = (deps.now ?? (() => new Date()))();
+  const cutoff = new Date(now.getTime() - retentionDays * 86_400_000).toISOString();
+  try {
+    const result = await env.LEADS_DB.prepare(PURGE_EXPIRED_LEADS_SQL).bind(cutoff).run();
+    const purged = changedRows(result);
+    log({ level: "info", event: "lead_purge_completed", retention_days: retentionDays, cutoff, purged });
+    return { cutoff, retentionDays, purged };
+  } catch (err) {
+    log({
+      level: "error",
+      event: "lead_purge_failed",
+      retention_days: retentionDays,
+      cutoff,
+      error: err instanceof Error ? err.message.slice(0, 200) : "unknown",
+    });
+    throw err;
+  }
 }

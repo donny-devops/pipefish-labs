@@ -140,6 +140,43 @@ class TestLeadsD1Migration(unittest.TestCase):
         self.assertIn("idx_leads_email_created_at", " ".join(row[-1] for row in by_email))
 
 
+    def test_retention_purge_uses_the_created_at_index(self):
+        plan = self.db.execute(
+            "EXPLAIN QUERY PLAN DELETE FROM leads WHERE created_at < ?1", ("2026-09-27T12:00:00.000Z",)
+        ).fetchall()
+        self.assertIn("idx_leads_created_at", " ".join(row[-1] for row in plan))
+
+
+class TestLeadRetentionDisclosure(unittest.TestCase):
+    """Every form that posts to /api/v1/leads must disclose the retention period."""
+
+    NOTICE = "They are stored for up to 90 days, then deleted."
+    FORM_PAGES = {
+        "index.html": 1,
+        "demo/index.html": 1,
+        "services-solutions/index.html": 1,
+        "trust/index.html": 2,  # CISO audit package and mutual NDA forms
+    }
+
+    def test_each_lead_form_shows_the_retention_notice(self):
+        for page, forms in self.FORM_PAGES.items():
+            html = (ROOT / page).read_text(encoding="utf-8")
+            self.assertEqual(html.count(self.NOTICE), forms, page)
+
+    def test_notice_matches_the_configured_retention(self):
+        config = load_wrangler_config()
+        self.assertEqual(config["vars"]["LEADS_RETENTION_DAYS"], "90")
+
+    def test_scheduled_trigger_exists_for_the_purge(self):
+        config = load_wrangler_config()
+        self.assertTrue(config["triggers"]["crons"], "purgeExpiredLeads runs from the scheduled handler")
+
+    def test_zdr_exception_is_documented(self):
+        policy = (ROOT / ".github" / "copilot-instructions.md").read_text(encoding="utf-8")
+        self.assertIn("Documented exception: website lead intake", policy)
+        self.assertIn("LEADS_RETENTION_DAYS", policy)
+
+
 class TestLeadsWranglerBindings(unittest.TestCase):
     def setUp(self):
         self.config = load_wrangler_config()

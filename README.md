@@ -217,6 +217,15 @@ deploy, and again whenever a migration is added:
 npx wrangler d1 migrations apply pipefish-leads --remote
 ```
 
+**Retention.** Lead rows are the one documented exception to the zero-data-retention
+policy (see `.github/copilot-instructions.md`). Every form that posts here tells the
+visitor their details are kept for up to 90 days. The Worker's scheduled handler
+(`triggers.crons`) runs `purgeExpiredLeads`, which deletes rows older than
+`LEADS_RETENTION_DAYS` (a `wrangler.jsonc` var: default 90, range 1–365). That uses
+`idx_leads_created_at` from migration `0002`, which the command above applies. If you
+change the period, update the form notices too; `tests/test_leads_d1_migration.py`
+checks that they match.
+
 Optional team notification (a Worker secret, never committed):
 
 ```bash

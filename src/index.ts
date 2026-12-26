@@ -12,7 +12,7 @@
  * - Static asset fallback for edge delivery
  */
 
-import { handleLeadIntake, type LeadEnv } from "./leads.ts";
+import { handleLeadIntake, purgeExpiredLeads, type LeadEnv } from "./leads.ts";
 
 export interface Env extends LeadEnv {
   ASSETS: Fetcher;
@@ -1332,5 +1332,8 @@ export default {
         console.log(`[PipeFish Cron Result]`, JSON.stringify(triageStatus));
       })()
     );
+    // Lead retention: delete rows past LEADS_RETENTION_DAYS (default 90). A failure
+    // rejects the waitUntil promise, so the cron run is reported as failed.
+    ctx.waitUntil(purgeExpiredLeads(env));
   },
 };

@@ -34,7 +34,8 @@
     // Lead intake notifications (src/leads.ts). Not secrets: RESEND_API_KEY is a
     // Worker secret, set with `wrangler secret put RESEND_API_KEY`.
     "LEADS_NOTIFY_TO": "pipefish.labs@gmail.com",
-    "LEADS_NOTIFY_FROM": "PipeFish Labs Leads <leads@pipefishlabs.io>"
+    "LEADS_NOTIFY_FROM": "PipeFish Labs Leads <leads@pipefishlabs.io>",
+    "LEADS_RETENTION_DAYS": "90"
   },
 
   // Lead store for POST /api/v1/leads. The API reports success only after the
