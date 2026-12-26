@@ -93,6 +93,38 @@ describe('Generic webhook authentication (/api/v1/webhooks/:agent_key)', () => {
     assert.equal(rotated.status, 202);
   });
 
+  test('rejects a non-numeric timestamp, which used to make the signature never expire', async () => {
+    // Before the strict parser, t=abc became NaN, the drift check (NaN > 300) passed,
+    // and an HMAC over "NaN.<body>" was accepted at any time.
+    const neverExpires = `t=abc,v1=${createHmac('sha256', SECRET).update(`NaN.${BODY}`).digest('hex')}`;
+    const ts = Math.floor(Date.now() / 1000);
+    const lenient = `t=${ts}abc,v1=${createHmac('sha256', SECRET).update(`${ts}.${BODY}`).digest('hex')}`;
+    const duplicateT = `t=${ts},t=${ts},v1=${createHmac('sha256', SECRET).update(`${ts}.${BODY}`).digest('hex')}`;
+    for (const signature of [neverExpires, lenient, duplicateT]) {
+      const res = await worker.fetch(webhook('finops', { signature }), env({ WEBHOOK_SECRET: SECRET }), ctx);
+      assert.equal(res.status, 401, signature.slice(0, 24));
+    }
+  });
+
+  test('rejects signatures that are not 64 hex characters', async () => {
+    const ts = Math.floor(Date.now() / 1000);
+    const good = sign(SECRET, BODY, ts).split('v1=')[1];
+    for (const v1 of [good.slice(0, 63), `${good}00`, `0x${good.slice(2)}`, good.replace(/[0-9a-f]$/, 'z')]) {
+      const res = await worker.fetch(webhook('finops', { signature: `t=${ts},v1=${v1}` }), env({ WEBHOOK_SECRET: SECRET }), ctx);
+      assert.equal(res.status, 401, v1.slice(-8));
+    }
+  });
+
+  test('accepts upper-case hex and any one valid v1 among several', async () => {
+    const ts = Math.floor(Date.now() / 1000);
+    const good = sign(SECRET, BODY, ts).split('v1=')[1];
+    const wrong = sign('whsec_test_secret_wrong', BODY, ts).split('v1=')[1];
+    for (const signature of [`t=${ts},v1=${good.toUpperCase()}`, `t=${ts},v1=${wrong},v1=${good}`, ` v1=${good} , t=${ts} `]) {
+      const res = await worker.fetch(webhook('finops', { signature }), env({ WEBHOOK_SECRET: SECRET }), ctx);
+      assert.equal(res.status, 202, signature.slice(0, 24));
+    }
+  });
+
   test('a signed request for an unknown agent still gets 400', async () => {
     const res = await worker.fetch(webhook('not-a-real-agent', { signature: sign(SECRET, BODY) }), env({ WEBHOOK_SECRET: SECRET }), ctx);
     assert.equal(res.status, 400);

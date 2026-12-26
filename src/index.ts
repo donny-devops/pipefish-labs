@@ -581,15 +581,27 @@ function normalizeLeadPlan(raw: unknown): string | null {
   return Object.prototype.hasOwnProperty.call(LEAD_PLAN_NAMES, mapped) ? mapped : null;
 }
 
-function timingSafeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let c = 0;
-  for (let i = 0; i < a.length; i++) {
-    c |= a.charCodeAt(i) ^ b.charCodeAt(i);
+const WEBHOOK_SIGNATURE_TOLERANCE_SECONDS = 300;
+const WEBHOOK_MAX_SIGNATURE_CANDIDATES = 4;
+const UNIX_TIMESTAMP_PATTERN = /^\d{1,12}$/;
+const HEX_SHA256_PATTERN = /^[0-9a-f]{64}$/;
+
+function hexToBytes(hex: string): Uint8Array {
+  const bytes = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < bytes.length; i++) {
+    bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
   }
-  return c === 0;
+  return bytes;
 }
 
+/**
+ * Verifies `X-PipeFish-Signature: t=<unix_seconds>,v1=<hex HMAC-SHA256>` over
+ * `"<t>.<raw_body>"`. Strict by design: `t` must appear once as plain digits, each
+ * `v1` must be 64 hex characters (case-insensitive, up to four accepted so senders
+ * can rotate), and the timestamp must sit within the replay window. Comparison uses
+ * crypto.subtle.verify, which is constant-time. `secretsConfig` may hold several
+ * comma-separated secrets during rotation.
+ */
 async function verifyHmacSha256(
   secretsConfig: string,
   payload: string,
@@ -599,44 +611,48 @@ async function verifyHmacSha256(
     return { valid: false, reason: "Missing X-PipeFish-Signature header" };
   }
 
-  const parts: Record<string, string> = {};
+  const secrets = secretsConfig.split(",").map((s) => s.trim()).filter(Boolean);
+  if (secrets.length === 0) {
+    return { valid: false, reason: "No signing secret configured" };
+  }
+
+  const timestamps: string[] = [];
+  const candidates: string[] = [];
   for (const item of signatureHeader.split(",")) {
-    const [k, v] = item.split("=").map((s) => s.trim());
-    if (k && v) parts[k] = v;
+    const sep = item.indexOf("=");
+    if (sep <= 0) continue;
+    const key = item.slice(0, sep).trim();
+    const value = item.slice(sep + 1).trim();
+    if (key === "t") timestamps.push(value);
+    else if (key === "v1") candidates.push(value.toLowerCase());
   }
 
-  if (!parts.t || !parts.v1) {
-    return { valid: false, reason: "Malformed signature header. Expected format: t={ts},v1={hash}" };
+  const signatures = candidates
+    .filter((sig) => HEX_SHA256_PATTERN.test(sig))
+    .slice(0, WEBHOOK_MAX_SIGNATURE_CANDIDATES);
+  if (timestamps.length !== 1 || !UNIX_TIMESTAMP_PATTERN.test(timestamps[0]) || signatures.length === 0) {
+    return { valid: false, reason: "Malformed signature header. Expected format: t={unix_seconds},v1={hex_sha256}" };
   }
 
-  const timestamp = parseInt(parts.t, 10);
-  const now = Math.floor(Date.now() / 1000);
-  const drift = Math.abs(now - timestamp);
-
-  if (drift > 300) {
-    return { valid: false, reason: `Timestamp expired (drift: ${drift}s > 300s tolerance)` };
+  const timestamp = Number(timestamps[0]);
+  const drift = Math.abs(Math.floor(Date.now() / 1000) - timestamp);
+  if (drift > WEBHOOK_SIGNATURE_TOLERANCE_SECONDS) {
+    return { valid: false, reason: `Timestamp outside tolerance (drift: ${drift}s > ${WEBHOOK_SIGNATURE_TOLERANCE_SECONDS}s)` };
   }
 
-  const encoder = new TextEncoder();
-  const signedPayload = `${timestamp}.${payload}`;
-  const candidateSecrets = secretsConfig.split(",").map((s) => s.trim()).filter(Boolean);
-
-  for (const secret of candidateSecrets) {
+  const signedPayload = new TextEncoder().encode(`${timestamp}.${payload}`);
+  for (const secret of secrets) {
     const key = await crypto.subtle.importKey(
       "raw",
-      encoder.encode(secret),
+      new TextEncoder().encode(secret),
       { name: "HMAC", hash: "SHA-256" },
       false,
-      ["sign", "verify"]
+      ["verify"]
     );
-
-    const signatureBytes = await crypto.subtle.sign("HMAC", key, encoder.encode(signedPayload));
-    const expectedHash = Array.from(new Uint8Array(signatureBytes))
-      .map((b) => b.toString(16).padStart(2, "0"))
-      .join("");
-
-    if (timingSafeEqual(expectedHash, parts.v1)) {
-      return { valid: true };
+    for (const sig of signatures) {
+      if (await crypto.subtle.verify("HMAC", key, hexToBytes(sig), signedPayload)) {
+        return { valid: true };
+      }
     }
   }
 

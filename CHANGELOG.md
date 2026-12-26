@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Chatbot pricing replies** (`index.html`, `src/index.ts`) quote the new plans.
 
 ### Security
-- **Webhook authentication (`src/index.ts`)**: `POST /api/v1/webhooks/:agent_key` now requires a valid `X-PipeFish-Signature` on every request, verified before routing. Previously a request without the header skipped verification. The hard-coded fallback secret is gone, so the endpoint returns `503` until `WEBHOOK_SECRET` is set.
+- **Webhook authentication (`src/index.ts`)**: `POST /api/v1/webhooks/:agent_key` now requires a valid `X-PipeFish-Signature` on every request, verified before routing. Previously a request without the header skipped verification. The hard-coded fallback secret is gone, so the endpoint returns `503` until `WEBHOOK_SECRET` is set. The signature parser is now strict: a non-numeric timestamp used to slip past the 300 s replay window. Each `v1` must be 64 hex characters (case-insensitive, up to four for rotation), and comparison uses `crypto.subtle.verify`.
 - **Lead email (`src/index.ts`)**: The plan name in the confirmation email comes from a server-side allowlist instead of the raw `tier` field, so request input never reaches the email HTML. The email now offers the 20-minute fit call and no longer claims PQC encryption.
 
 ### Removed

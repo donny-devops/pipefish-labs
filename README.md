@@ -188,8 +188,9 @@ Set them on the Worker that serves the site, never in `wrangler.jsonc`:
 npx wrangler secret put WEBHOOK_SECRET
 ```
 
-`WEBHOOK_SECRET` accepts a comma-separated list during rotation. Requests without
-a valid signature get `401`.
+`WEBHOOK_SECRET` accepts a comma-separated list during rotation, and a sender may
+include up to four `v1=` values. `t` must be plain digits and each `v1` 64 hex
+characters. Requests without a valid signature get `401`.
 
 ### Notes on domains
 
