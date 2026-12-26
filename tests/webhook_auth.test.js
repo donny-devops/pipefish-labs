@@ -150,11 +150,20 @@ describe('POST /api/v1/webhooks/:agent_key rejects bad signatures', () => {
     await assertUnauthorized(webhookRequest('finops', tampered, { 'X-PipeFish-Signature': header }));
   });
 
-  test('returns 401 for a correctly signed payload outside the 300 s replay window', async () => {
-    for (const timestamp of [nowSeconds() - 301, nowSeconds() + 301]) {
+  test('returns 401 for a correctly signed payload outside the 300 s replay window', async (t) => {
+    // Freeze the clock: with a live clock, a second boundary crossed between signing and verifying
+    // turns the +301 s case into a 300 s drift, which is correctly accepted, and the test flakes.
+    const frozenMs = 1_767_225_600_500; // mid-second, so neither boundary case rounds across it
+    t.mock.method(Date, 'now', () => frozenMs);
+    const now = Math.floor(frozenMs / 1000);
+    for (const timestamp of [now - 301, now + 301]) {
       const header = sign(PAYLOAD, { timestamp });
       const json = await assertUnauthorized(webhookRequest('finops', PAYLOAD, { 'X-PipeFish-Signature': header }));
       assert.match(json.details, /^Timestamp outside tolerance/);
+    }
+    for (const timestamp of [now - 300, now + 300]) {
+      const { res } = await dispatch(webhookRequest('finops', PAYLOAD, { 'X-PipeFish-Signature': sign(PAYLOAD, { timestamp }) }));
+      assert.equal(res.status, 202, `drift of exactly 300 s is inside the window (t=${timestamp})`);
     }
   });
 
@@ -196,6 +205,16 @@ describe('POST /api/v1/webhooks/:agent_key dispatches correctly signed payloads'
     const { res, json } = await dispatch(webhookRequest('codescan', PAYLOAD, { 'X-Signature': header }));
     assert.equal(res.status, 202);
     assert.equal(json.liv_state_envelope.target_agent, 'codescan');
+  });
+
+  test('verifies the raw body bytes, including a UTF-8 BOM that request.text() would drop', async () => {
+    const body = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(PAYLOAD)]);
+    const ts = nowSeconds();
+    const digest = crypto.createHmac('sha256', TEST_SECRET).update(`${ts}.`).update(body).digest('hex');
+    const { res } = await dispatch(webhookRequest('finops', body, { 'X-PipeFish-Signature': `t=${ts},v1=${digest}` }));
+    assert.equal(res.status, 202);
+    const stripped = crypto.createHmac('sha256', TEST_SECRET).update(`${ts}.${PAYLOAD}`).digest('hex');
+    await assertUnauthorized(webhookRequest('finops', body, { 'X-PipeFish-Signature': `t=${ts},v1=${stripped}` }));
   });
 
   test('accepts a payload signed with the previous secret during rotation', async () => {

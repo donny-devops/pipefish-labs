@@ -36,6 +36,9 @@ const TWILIO_VECTORS = {
   json: 'PteSG2ZZmHHG5AB1yYP4NSweNlY=',
   legacyQuery: 'CzJAmTlt8es7ZSwCBDh54kTHdmM=',
   legacyQueryWithPort: 'Oddkfcwi4bLDfmxMJBwtSTNRhPs=',
+  numericLegacyQuery: 'jMGZJly/x4oHs5907Wm3t7KSRJU=',
+  bomJsonBodyHash: 'b35d770170aaca69d897bd8e5bb73f93bd307687a600255b21f0cf22be8f7fda',
+  bomJson: 'sGuaOUJxKFbdH/KtI2TO+hJFmBo=',
 };
 
 const VAPI_PAYLOAD = JSON.stringify({
@@ -239,6 +242,23 @@ describe('Twilio voice webhook: accepts genuine Twilio requests', () => {
     // legacy query encoding must survive together in one candidate.
     const url = `${TWILIO_URL}?path=a/b:c@d&tag=x&path=z`;
     await assertTwiml(twilioRequest(formBody(FORM_PARAMS), { 'X-Twilio-Signature': TWILIO_VECTORS.legacyQueryWithPort }, url));
+  });
+
+  test('legacy query with integer-like names uses object key order (twilio-node vector)', async () => {
+    // querystring.parse builds a plain object, so "1" sorts before "2" whatever the received order:
+    // Twilio signed ?1=c%2Fd&2=a%2Fb&tag=x for a request that arrives as ?2=a/b&1=c/d&tag=x.
+    const url = `${TWILIO_URL}?2=a/b&1=c/d&tag=x`;
+    assert.notEqual(twilioSign(`${TWILIO_URL}?2=a%2Fb&1=c%2Fd&tag=x`, FORM_PARAMS), TWILIO_VECTORS.numericLegacyQuery,
+      'vector must not match the insertion-order re-encoding');
+    await assertTwiml(twilioRequest(formBody(FORM_PARAMS), { 'X-Twilio-Signature': TWILIO_VECTORS.numericLegacyQuery }, url));
+  });
+
+  test('JSON body starting with a UTF-8 BOM is hashed as received (twilio-node vector)', async () => {
+    // request.text() drops the BOM, so hashing a decoded copy would never match the signed bodySHA256.
+    const body = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(JSON_BODY)]);
+    assert.equal(crypto.createHash('sha256').update(body).digest('hex'), TWILIO_VECTORS.bomJsonBodyHash);
+    const url = `${TWILIO_URL}?bodySHA256=${TWILIO_VECTORS.bomJsonBodyHash}`;
+    await assertTwiml(twilioRequest(body, { 'X-Twilio-Signature': TWILIO_VECTORS.bomJson }, url, 'application/json'));
   });
 
   test('either token is accepted while rotating to the secondary auth token', async () => {

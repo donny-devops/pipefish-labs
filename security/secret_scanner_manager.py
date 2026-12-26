@@ -180,8 +180,9 @@ class SecretScannerManager:
                                 continue
 
                             for rule_id, rule_info in PATTERNS.items():
-                                match = rule_info["regex"].search(line_str)
-                                if match:
+                                # Every match counts: an allowlisted fixture earlier on the line must
+                                # not hide a real secret that follows it.
+                                for match in rule_info["regex"].finditer(line_str):
                                     matched_val = match.group(1) if match.groups() else match.group(0)
                                     if is_allowlisted(matched_val) or (is_test_file and is_allowlisted(line_str)):
                                         continue

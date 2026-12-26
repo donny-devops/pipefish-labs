@@ -45,6 +45,15 @@ class TestSecretScannerManager(unittest.TestCase):
         self.assertIn(("src/index.ts", "webhook_signing_secret_literal", "CRITICAL"), flagged)
         self.assertIn(("sdk/index.html", "webhook_signing_secret_literal", "CRITICAL"), flagged)
 
+    def test_allowlisted_value_earlier_on_the_line_does_not_hide_a_secret(self):
+        retired = "_".join(["whsec", "pipefish", "labs", "default", "edge", "secret"])
+        findings = self._scan_fixture({
+            "src/index.ts": f'const secrets = ["whsec_test_secret_9941", "{retired}"];\n',
+        })
+        snippets = [(f.rule_id, f.snippet) for f in findings]
+        self.assertIn(("webhook_signing_secret_literal", retired), snippets)
+        self.assertNotIn(("webhook_signing_secret_literal", "whsec_test_secret_9941"), snippets)
+
     def test_allowlisted_webhook_secret_fixtures_are_not_flagged(self):
         findings = self._scan_fixture({
             "sdk/webhook_example.py": 'SECRET = "whsec_test_secret_9941"\n',

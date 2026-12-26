@@ -643,8 +643,8 @@ function base64ToBytes(b64: string): Uint8Array | null {
   return bytes;
 }
 
-async function sha256Hex(data: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(data));
+async function sha256Hex(data: Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", data);
   return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
@@ -687,8 +687,10 @@ function webhookUnauthorized(provider: string, path: string, requestRef: string,
 }
 
 /**
- * Re-encodes a URL's query the way Node's legacy `querystring` module does (values grouped by name in
- * first-seen order, each component percent-encoded), which Twilio's backend uses for some URLs.
+ * Re-encodes a URL's query the way Node's legacy `querystring` module does, which Twilio's backend
+ * uses for some URLs: `querystring.parse` collects values into a plain object, so names come out in
+ * JavaScript property order (integer-like names first in ascending numeric order, then the rest in
+ * first-seen order), each name's values in received order, every component percent-encoded.
  * Everything before the query is kept verbatim: re-serializing through `URL` would drop an explicit
  * default port such as `:443`, losing the port-plus-legacy-query form.
  */
@@ -698,13 +700,14 @@ function withLegacyQuerystring(rawUrl: string): string {
   const fragmentStart = rawUrl.indexOf("#", queryStart);
   const rawQuery = rawUrl.slice(queryStart + 1, fragmentStart === -1 ? undefined : fragmentStart);
   if (!rawQuery) return rawUrl;
-  const grouped = new Map<string, string[]>();
+  // A null-prototype object reproduces querystring.parse's key order exactly, including for
+  // names such as "__proto__", which become ordinary own properties here.
+  const grouped: Record<string, string[]> = Object.create(null);
   for (const [name, value] of new URLSearchParams(rawQuery)) {
-    if (!grouped.has(name)) grouped.set(name, []);
-    grouped.get(name)!.push(value);
+    (grouped[name] ??= []).push(value);
   }
-  const query = [...grouped]
-    .flatMap(([name, values]) => values.map((v) => `${encodeURIComponent(name)}=${encodeURIComponent(v)}`))
+  const query = Object.keys(grouped)
+    .flatMap((name) => grouped[name].map((v) => `${encodeURIComponent(name)}=${encodeURIComponent(v)}`))
     .join("&");
   return `${rawUrl.slice(0, queryStart)}?${query}`;
 }
@@ -747,13 +750,13 @@ function twilioParamString(params: URLSearchParams): string {
 /**
  * Verifies `X-Twilio-Signature`: base64 HMAC-SHA1, keyed with the auth token, over the full request URL
  * followed by the sorted form parameters. JSON webhooks are signed over the URL only, and the body is
- * bound by the signed `bodySHA256` query parameter, which must match the body's SHA-256.
+ * bound by the signed `bodySHA256` query parameter, which must match the SHA-256 of the raw body bytes.
  */
 async function verifyTwilioSignature(
   authTokens: string[],
   requestUrl: string,
   contentType: string,
-  rawBody: string,
+  rawBody: Uint8Array,
   signatureHeader: string | null
 ): Promise<VerificationResult> {
   if (signatureHeader === null) {
@@ -768,8 +771,8 @@ async function verifyTwilioSignature(
   let paramString = "";
   if (bodyHash === null) {
     if (contentType.toLowerCase().includes("application/x-www-form-urlencoded")) {
-      paramString = twilioParamString(new URLSearchParams(rawBody));
-    } else if (rawBody.length > 0) {
+      paramString = twilioParamString(new URLSearchParams(new TextDecoder().decode(rawBody)));
+    } else if (rawBody.byteLength > 0) {
       return { valid: false, reason: "Request body is not covered by the signature (expected form encoding or bodySHA256)" };
     }
   }
@@ -832,7 +835,7 @@ async function verifyVapiSecret(secrets: string[], headers: Headers): Promise<Ve
  */
 async function verifyHmacSha256(
   secrets: string[],
-  payload: string,
+  payload: Uint8Array,
   signatureHeader: string | null
 ): Promise<{ valid: boolean; reason?: string }> {
   if (!signatureHeader) {
@@ -866,7 +869,10 @@ async function verifyHmacSha256(
     return { valid: false, reason: `Timestamp outside tolerance (drift: ${drift}s > ${WEBHOOK_SIGNATURE_TOLERANCE_SECONDS}s)` };
   }
 
-  const signedPayload = new TextEncoder().encode(`${timestamp}.${payload}`);
+  const prefix = new TextEncoder().encode(`${timestamp}.`);
+  const signedPayload = new Uint8Array(prefix.byteLength + payload.byteLength);
+  signedPayload.set(prefix);
+  signedPayload.set(payload, prefix.byteLength);
   for (const secret of secrets) {
     const key = await crypto.subtle.importKey(
       "raw",
@@ -954,12 +960,14 @@ export default {
       }
 
       const contentType = request.headers.get("Content-Type") || "";
-      const rawBody = await request.text();
+      // Verify the bytes as received; parse a decoded copy.
+      const rawBytes = new Uint8Array(await request.arrayBuffer());
+      const rawBody = new TextDecoder().decode(rawBytes);
       const verification = await verifyTwilioSignature(
         authTokens,
         request.url,
         contentType,
-        rawBody,
+        rawBytes,
         request.headers.get("X-Twilio-Signature")
       );
       if (!verification.valid) {
@@ -1067,11 +1075,13 @@ export default {
         return webhookSecretUnconfigured("pipefish", logPath, requestRef, "WEBHOOK_SECRET");
       }
 
-      const rawBody = await request.text();
+      // The HMAC covers the raw bytes as sent; JSON parsing uses a decoded copy.
+      const rawBytes = new Uint8Array(await request.arrayBuffer());
+      const rawBody = new TextDecoder().decode(rawBytes);
       // X-PipeFish-Signature is authoritative whenever present, even if empty;
       // X-Signature is consulted only when the primary header is absent.
       const sigHeader = request.headers.get("X-PipeFish-Signature") ?? request.headers.get("X-Signature");
-      const verification = await verifyHmacSha256(secrets, rawBody, sigHeader);
+      const verification = await verifyHmacSha256(secrets, rawBytes, sigHeader);
       if (!verification.valid) {
         return webhookUnauthorized("pipefish", logPath, requestRef, verification.reason);
       }
