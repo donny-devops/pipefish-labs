@@ -1,7 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
-from security.secret_scanner_manager import SecretScannerManager, shannon_entropy, is_allowlisted
+from security.secret_scanner_manager import SecretScanFinding, SecretScannerManager, shannon_entropy, is_allowlisted
 
 class TestSecretScannerManager(unittest.TestCase):
     def setUp(self):
@@ -238,6 +238,43 @@ class TestSecretScannerManager(unittest.TestCase):
             ("docs/setup.md", hex64),
         }
         self.assertEqual(expected - flagged, set())
+
+    def test_worker_secret_after_a_quoted_hash_is_detected(self):
+        # A `#` inside quotes is part of the value, not the start of a comment.
+        hex64, hex32 = "0123456789abcdef" * 4, "fedcba9876543210" * 2
+        findings = self._scan_fixture({
+            "scripts/env.sh": (
+                f'export LABEL="release #42" TWILIO_AUTH_TOKEN={hex32}\n'
+                f"export LABEL='build #7' WEBHOOK_SECRET={hex64}\n"
+            ),
+            # Without escape handling the `\"` would close the quote and turn ` #1"...` into a comment.
+            "scripts/escaped.sh": f'export LABEL="a \\" #1" VAPI_WEBHOOK_SECRET={hex32}\n',
+            "Dockerfile": f'ENV LABEL="pipefish #edge" WEBHOOK_SECRET={hex64}\n',
+        })
+        flagged = {(f.file_path, f.snippet) for f in findings if f.rule_id == "worker_secret_literal"}
+        expected = {
+            ("scripts/env.sh", hex32),
+            ("scripts/env.sh", hex64),
+            ("scripts/escaped.sh", hex32),
+            ("Dockerfile", hex64),
+        }
+        self.assertEqual(expected - flagged, set())
+
+        # A comment that starts after the closing quote is still a comment.
+        clean = self._scan_fixture({
+            "scripts/env.sh": 'export LABEL="release #42"  # WEBHOOK_SECRET=see-the-rotation-runbook-first\n',
+        })
+        self.assertEqual([f.snippet for f in clean if f.rule_id == "worker_secret_literal"], [])
+
+    def test_json_report_never_reveals_most_of_a_secret(self):
+        short = "Zq7Lm2Xv9Rt4Kp8W" + "a1b2c3d4e5f6a7b"  # 31 characters
+        long_ = "fedcba9876543210" * 2  # 32 characters
+        for value in ("Zq7Lm2Xv9Rt4Kp8W", short):
+            masked = SecretScanFinding("src/a.ts", 1, "worker_secret_literal", "CRITICAL", "d", value).to_dict()["masked_snippet"]
+            self.assertEqual(masked, "[REDACTED]")
+        masked = SecretScanFinding("src/a.ts", 1, "worker_secret_literal", "CRITICAL", "d", long_).to_dict()["masked_snippet"]
+        self.assertEqual(masked, long_[:4] + "...[REDACTED]")
+        self.assertNotIn(long_[-4:], masked)
 
     def test_worker_secret_references_comments_and_provisioning_from_env_are_not_flagged(self):
         findings = self._scan_fixture({

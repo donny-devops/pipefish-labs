@@ -68,14 +68,35 @@ WORKER_SECRET_BARE = re.compile(
     re.IGNORECASE,
 )
 _CONFIG_COMMENT_LINE = ("#", "//", ";")
-_TRAILING_COMMENT = re.compile(r"\s#.*$")
+
+
+def _strip_trailing_comment(line: str) -> str:
+    """Cuts a ` # ...` comment that starts outside quotes. A `#` inside "..." or '...' is part of the value
+    (`LABEL="release #42"`), and a backslash escapes the next character inside double quotes. An unclosed
+    quote keeps the rest of the line, so a stray apostrophe can only add findings, never hide one."""
+    quote = ""
+    index = 0
+    while index < len(line):
+        char = line[index]
+        if quote == '"' and char == "\\":
+            index += 2
+            continue
+        if quote:
+            if char == quote:
+                quote = ""
+        elif char in ("'", '"'):
+            quote = char
+        elif char == "#" and index > 0 and line[index - 1] in (" ", "\t"):
+            return line[:index]
+        index += 1
+    return line
 
 
 def config_line_for_bare_values(line: str) -> str:
     """Drops comment lines and trailing ` # ...` comments before unquoted values are matched."""
     if line.startswith(_CONFIG_COMMENT_LINE):
         return ""
-    return _TRAILING_COMMENT.sub("", line)
+    return _strip_trailing_comment(line)
 
 
 WORKER_SECRET_MIN_LENGTH = 16
@@ -302,8 +323,23 @@ class SecretScanFinding:
             "rule": self.rule_id,
             "severity": self.severity,
             "description": self.description,
-            "masked_snippet": self.snippet[:6] + "..." + self.snippet[-4:] if len(self.snippet) > 10 else "[MASKED]"
+            "masked_snippet": mask_secret(self.snippet),
         }
+
+# Reports can end up in CI logs and artifacts. The worker_secret_literal rule accepts 16-character
+# secrets, and showing their first six and last four characters left only six unknown, so values
+# shorter than 32 characters are fully redacted. Longer ones keep a 4-character prefix to tell findings
+# apart, which leaves 28 or more characters unknown.
+REPORT_PREFIX_MIN_LENGTH = 32
+REPORT_PREFIX_LENGTH = 4
+
+
+def mask_secret(value: str) -> str:
+    """The form of a matched value that reports may show."""
+    if len(value) < REPORT_PREFIX_MIN_LENGTH:
+        return "[REDACTED]"
+    return value[:REPORT_PREFIX_LENGTH] + "...[REDACTED]"
+
 
 class SecretScannerManager:
     def __init__(self, root_dir: Optional[str] = None):
