@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Edge webhook receiver fails closed (`POST /api/v1/webhooks/:agent_key`)**: Signature verification is now mandatory; requests without a valid `X-PipeFish-Signature` (or `X-Signature`) get `401` (CWE-306). The hard-coded fallback signing secret is removed; with no `WEBHOOK_SECRET` configured the receiver answers `503` and logs a structured `webhook.secret_unconfigured` warning (CWE-798). Set the secret with `npx wrangler secret put WEBHOOK_SECRET`.
 - **HMAC verification hardening**: Digests are compared with WebCrypto `crypto.subtle.verify`; non-numeric timestamps, which previously skipped the ±300 s replay window check, are rejected as malformed.
 - **SDK playground (`sdk/index.html`)** no longer pre-fills a signing secret, and the secret scanner no longer allowlists the old default value.
+- **Voice webhooks verify the carrier (`/api/v1/webhooks/voice/twilio`, `/api/v1/webhooks/voice/vapi`)**: Twilio requests must carry a valid `X-Twilio-Signature` (HMAC-SHA1 over URL and sorted form parameters, or a signed `bodySHA256` for JSON), keyed with `TWILIO_AUTH_TOKEN`. Vapi requests must present the server URL secret (`X-Vapi-Secret` or Bearer), compared in constant time against `VAPI_WEBHOOK_SECRET`. Both routes answer `503` while their secret is unset and `401` on a failed check. `scripts/verify_live_edge.{js,py}` sign when the secrets are exported and otherwise verify the fail-closed responses.
 
 ## [2.4.0] — 2026-09-02
 

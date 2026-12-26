@@ -157,7 +157,8 @@ global npm install is not required.
 Cloudflare **Workers Builds** is connected to this repository and deploys on
 every push to `main`. It runs the build command declared in `wrangler.jsonc`,
 so no build step needs configuring in the dashboard and no build secrets are
-needed. The Worker does need one runtime secret, `WEBHOOK_SECRET`; see
+needed. The Worker does need three runtime secrets, `WEBHOOK_SECRET`,
+`TWILIO_AUTH_TOKEN` and `VAPI_WEBHOOK_SECRET`; see
 [Runtime secrets](#runtime-secrets).
 
 To deploy by hand instead:
@@ -219,6 +220,36 @@ curl -X POST https://pipefishlabs.io/api/v1/webhooks/receptionist \
 
 From Python, `WebhookVerifier(secret).compute_signature(body_bytes, int(time.time()))`
 in `sdk/webhook_verifier.py` produces the same header.
+
+#### Voice webhooks
+
+The carrier webhooks verify the provider's own authentication and fail closed
+the same way: `503` while their secret is unset, `401` unless it verifies.
+
+| Route | Worker secret | What is checked |
+| --- | --- | --- |
+| `POST /api/v1/webhooks/voice/twilio` | `TWILIO_AUTH_TOKEN` | `X-Twilio-Signature`: HMAC-SHA1 of the full webhook URL plus the sorted form parameters, keyed with the auth token. JSON bodies must carry a signed `bodySHA256` query parameter that matches the body. |
+| `POST /api/v1/webhooks/voice/vapi` | `VAPI_WEBHOOK_SECRET` | The server URL secret, sent by Vapi as `X-Vapi-Secret` (or `Authorization: Bearer <secret>`), compared in constant time. `X-Vapi-Secret` wins when both are sent. |
+
+```bash
+npx wrangler secret put TWILIO_AUTH_TOKEN
+```
+
+```bash
+npx wrangler secret put VAPI_WEBHOOK_SECRET
+```
+
+`TWILIO_AUTH_TOKEN` is the auth token of the Twilio account that owns the
+numbers pointing at this Worker. Twilio signs the exact URL configured on the
+number, so configure `https://pipefishlabs.io/api/v1/webhooks/voice/twilio`
+there. To rotate, promote Twilio's secondary token with
+`TWILIO_AUTH_TOKEN=primary,secondary` set, then drop the old one.
+`VAPI_WEBHOOK_SECRET` must equal the secret configured on the Vapi assistant's
+server URL; it also accepts `new,old` during rotation.
+
+`npm run verify:edge` (and `scripts/verify_live_edge.py`) signs its voice
+requests when `TWILIO_AUTH_TOKEN` and `VAPI_WEBHOOK_SECRET` are exported in
+your shell. Without them it checks that the live routes reject unsigned calls.
 
 ### Notes on domains
 

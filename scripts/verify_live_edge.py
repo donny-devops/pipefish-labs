@@ -1,8 +1,39 @@
+import base64
+import hashlib
+import hmac
 import json
+import os
+import urllib.error
 import urllib.parse
 import urllib.request
 
 base = 'https://pipefishlabs.io'
+
+# Voice webhooks fail closed. With TWILIO_AUTH_TOKEN / VAPI_WEBHOOK_SECRET exported locally the
+# script signs its requests and expects 200; without them it expects the unsigned request to be
+# rejected (401, or 503 while the Worker secret is unset).
+
+
+def first_secret(raw):
+    return next((s.strip() for s in (raw or '').split(',') if s.strip()), None)
+
+
+def twilio_signature(auth_token, url, params):
+    """X-Twilio-Signature: base64 HMAC-SHA1(auth token, URL + sorted name/value pairs)."""
+    data = url + ''.join(f'{key}{params[key]}' for key in sorted(params))
+    digest = hmac.new(auth_token.encode('utf-8'), data.encode('utf-8'), hashlib.sha1).digest()
+    return base64.b64encode(digest).decode('ascii')
+
+
+def expect_fail_closed(label, req):
+    try:
+        res = urllib.request.urlopen(req, timeout=10)
+    except urllib.error.HTTPError as err:
+        body = json.loads(err.read().decode('utf-8'))
+        assert err.code in (401, 503), f"{label} Expected 401/503 for an unsigned request, got {err.code}"
+        assert body.get('error') in ('Unauthorized webhook payload', 'Webhook receiver unavailable'), f"{label} Unexpected rejection body: {body}"
+        return err.code, ('secret not set on the Worker' if err.code == 503 else 'unsigned request rejected')
+    raise AssertionError(f"{label} Expected 401/503 for an unsigned request, got {res.getcode()}")
 
 def test_endpoints():
     print("Testing live PipeFish Cloudflare edge deployment at https://pipefishlabs.io ...\n")
@@ -33,24 +64,41 @@ def test_endpoints():
     assert lead_resp.get("receipt_hash", "").startswith("0x"), "receipt_hash missing or malformed"
     print(f"[PASS] 3. POST /api/v1/leads                 -> HTTP {res.getcode()} (Receipt Hash: {lead_resp['receipt_hash'][:18]}...)")
 
-    # 4. Twilio Voice Webhook
-    tw_data = urllib.parse.urlencode({'From': '+14155552671', 'CallSid': 'CAtest123'}).encode('utf-8')
-    req = urllib.request.Request(f'{base}/api/v1/webhooks/voice/twilio', data=tw_data, headers={'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'TwilioProxy/1.1'})
-    res = urllib.request.urlopen(req, timeout=10)
-    tw_body = res.read().decode('utf-8')
-    assert res.getcode() == 200, f"Expected 200, got {res.getcode()}"
-    assert "<Response>" in tw_body and "<Say voice=\"Polly.Danielle-Neural\">" in tw_body, "TwiML XML response malformed"
-    print(f"[PASS] 4. POST /api/v1/webhooks/voice/twilio -> HTTP {res.getcode()} (TwiML Voice XML valid)")
+    # 4. Twilio Voice Webhook (X-Twilio-Signature)
+    tw_url = f'{base}/api/v1/webhooks/voice/twilio'
+    tw_params = {'From': '+14155552671', 'CallSid': 'CAtest123'}
+    twilio_token = first_secret(os.environ.get('TWILIO_AUTH_TOKEN'))
+    tw_headers = {'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'TwilioProxy/1.1'}
+    if twilio_token:
+        tw_headers['X-Twilio-Signature'] = twilio_signature(twilio_token, tw_url, tw_params)
+    req = urllib.request.Request(tw_url, data=urllib.parse.urlencode(tw_params).encode('utf-8'), headers=tw_headers)
+    if twilio_token:
+        res = urllib.request.urlopen(req, timeout=10)
+        tw_body = res.read().decode('utf-8')
+        assert res.getcode() == 200, f"Expected 200, got {res.getcode()}"
+        assert "<Response>" in tw_body and "<Say voice=\"Polly.Danielle-Neural\">" in tw_body, "TwiML XML response malformed"
+        print(f"[PASS] 4. POST /api/v1/webhooks/voice/twilio -> HTTP {res.getcode()} (signed; TwiML Voice XML valid)")
+    else:
+        code, outcome = expect_fail_closed('4.', req)
+        print(f"[PASS] 4. POST /api/v1/webhooks/voice/twilio -> HTTP {code} (fail-closed: {outcome}; export TWILIO_AUTH_TOKEN to test the signed path)")
 
-    # 5. Vapi Voice Webhook
+    # 5. Vapi Voice Webhook (X-Vapi-Secret)
     vapi_data = json.dumps({'type': 'end-of-call-report', 'call': {'customer': {'number': '+14155552671'}, 'transcript': 'Test transcript'}}).encode('utf-8')
-    req = urllib.request.Request(f'{base}/api/v1/webhooks/voice/vapi', data=vapi_data, headers={'Content-Type': 'application/json', 'User-Agent': 'VapiWebhook/1.0'})
-    res = urllib.request.urlopen(req, timeout=10)
-    vapi_resp = json.loads(res.read().decode('utf-8'))
-    assert res.getcode() == 200, f"Expected 200, got {res.getcode()}"
-    assert vapi_resp.get("status") in ["ACCEPTED", "ingested"]
-    assert vapi_resp.get("carrier") == "vapi_neural_voice"
-    print(f"[PASS] 5. POST /api/v1/webhooks/voice/vapi   -> HTTP {res.getcode()} (Carrier: {vapi_resp['carrier']}, Status: {vapi_resp['status']})")
+    vapi_secret = first_secret(os.environ.get('VAPI_WEBHOOK_SECRET'))
+    vapi_headers = {'Content-Type': 'application/json', 'User-Agent': 'VapiWebhook/1.0'}
+    if vapi_secret:
+        vapi_headers['X-Vapi-Secret'] = vapi_secret
+    req = urllib.request.Request(f'{base}/api/v1/webhooks/voice/vapi', data=vapi_data, headers=vapi_headers)
+    if vapi_secret:
+        res = urllib.request.urlopen(req, timeout=10)
+        vapi_resp = json.loads(res.read().decode('utf-8'))
+        assert res.getcode() == 200, f"Expected 200, got {res.getcode()}"
+        assert vapi_resp.get("status") in ["ACCEPTED", "ingested"]
+        assert vapi_resp.get("carrier") == "vapi_neural_voice"
+        print(f"[PASS] 5. POST /api/v1/webhooks/voice/vapi   -> HTTP {res.getcode()} (signed; Carrier: {vapi_resp['carrier']}, Status: {vapi_resp['status']})")
+    else:
+        code, outcome = expect_fail_closed('5.', req)
+        print(f"[PASS] 5. POST /api/v1/webhooks/voice/vapi   -> HTTP {code} (fail-closed: {outcome}; export VAPI_WEBHOOK_SECRET to test the signed path)")
 
     # 6. Status Page UI
     req = urllib.request.Request(f'{base}/status/', headers={'User-Agent': 'PipeFishVerifier/1.0'})

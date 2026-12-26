@@ -80,6 +80,7 @@ PipeFish Labs operates an **Autonomous AI Multi-Agent Mesh and Zero-Trust Operat
   - Header: `X-PipeFish-Signature: t=<unix_seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw_body>")>`
   - Timestamp Replay Window: Maximum allowable skew of `±300 seconds`, using the `t` value signed into the header.
   - Fail-Closed Enforcement: Requests without a valid signature are rejected with `401`; the edge receiver answers `503` while no signing secret (`WEBHOOK_SECRET`) is configured. There is no default secret.
+  - Carrier Webhooks: Twilio voice callbacks are verified with `X-Twilio-Signature` (HMAC-SHA1, keyed with `TWILIO_AUTH_TOKEN`) and Vapi callbacks with the server URL secret (`VAPI_WEBHOOK_SECRET`, constant-time comparison). Both fail closed the same way.
   - Idempotency: All webhook event IDs are deduplicated in Redis sliding-window caches.
 
 ### 4.3 Network Enclaves, VPS & IDS/IPS
