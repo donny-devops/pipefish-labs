@@ -1185,10 +1185,12 @@ SDKs: Python <span class="t-success">v2.4.0</span> · TypeScript <span class="t-
     const bodyLiteral = JSON.stringify(body);
 
     if (currentExportLang === 'curl') {
-      pre.textContent = `${voiceNote ? `# ${voiceNote}\n` : ''}# Signs locally: export WEBHOOK_SECRET in your shell first. It never leaves your machine.
+      pre.textContent = `${voiceNote ? `# ${voiceNote}\n` : ''}# Signs locally: export WEBHOOK_SECRET in your shell first. The key is read from the environment,
+# never passed on a command line, and never leaves your machine.
+: "\${WEBHOOK_SECRET:?export WEBHOOK_SECRET first}"
 body='${body.replace(/'/g, "'\\''")}'
 ts=$(date +%s)
-sig=$(printf '%s.%s' "$ts" "$body" | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" | sed 's/^.*= //')
+sig=$(printf '%s.%s' "$ts" "$body" | python3 -c 'import hashlib, hmac, os, sys; print(hmac.new(os.environ["WEBHOOK_SECRET"].encode(), sys.stdin.buffer.read(), hashlib.sha256).hexdigest())')
 
 curl -X POST "https://pipefishlabs.io${url}" \\
   -H "Content-Type: ${contentType}" \\

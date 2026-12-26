@@ -595,6 +595,26 @@ function logEvent(level: LogLevel, event: string, fields: Record<string, unknown
   else console.log(line);
 }
 
+// Public plan names for lead emails. Keys match assets/pfl-booking.js; anything
+// else is dropped, so request input never reaches the email HTML.
+const LEAD_PLAN_NAMES: Record<string, string> = {
+  capture: "Capture",
+  "capture-recover": "Capture + Recover",
+  operations: "Operations",
+  custom: "Custom",
+};
+const LEGACY_LEAD_PLANS: Record<string, string> = {
+  starter: "capture",
+  growth: "capture-recover",
+  enterprise: "custom",
+};
+
+function normalizeLeadPlan(raw: unknown): string | null {
+  const key = String(raw ?? "").trim().toLowerCase();
+  const mapped = LEGACY_LEAD_PLANS[key] ?? key;
+  return Object.prototype.hasOwnProperty.call(LEAD_PLAN_NAMES, mapped) ? mapped : null;
+}
+
 const WEBHOOK_SIGNATURE_TOLERANCE_SECONDS = 300;
 const WEBHOOK_MAX_SIGNATURE_CANDIDATES = 4;
 const UNIX_TIMESTAMP_PATTERN = /^\d{1,12}$/;
@@ -803,9 +823,12 @@ async function verifyVapiSecret(secrets: string[], headers: Headers): Promise<Ve
 }
 
 /**
- * Verifies `X-PipeFish-Signature: t={unix_seconds},v1={hex HMAC-SHA256(secret, "{t}.{body}")}`.
- * The digest comparison is done by WebCrypto's `crypto.subtle.verify`, which is constant-time,
- * and the embedded timestamp must be within ±300 s to bound replay.
+ * Verifies `X-PipeFish-Signature: t=<unix_seconds>,v1=<hex HMAC-SHA256>` over
+ * `"<t>.<raw_body>"`. Strict by design: `t` must appear once as plain digits, each
+ * `v1` must be 64 hex characters (case-insensitive, up to four accepted so senders
+ * can rotate), and the timestamp must sit within the replay window. Comparison uses
+ * crypto.subtle.verify, which is constant-time. `secrets` holds the rotation candidates
+ * parsed from the comma-separated secret value.
  */
 async function verifyHmacSha256(
   secrets: string[],
@@ -819,38 +842,35 @@ async function verifyHmacSha256(
     return { valid: false, reason: "No signing secret configured" };
   }
 
-  let timestampRaw: string | undefined;
+  const timestamps: string[] = [];
   const candidates: string[] = [];
   for (const item of signatureHeader.split(",")) {
     const sep = item.indexOf("=");
     if (sep <= 0) continue;
-    const k = item.slice(0, sep).trim();
-    const v = item.slice(sep + 1).trim();
-    if (k === "t") timestampRaw = v;
-    else if (k === "v1") candidates.push(v.toLowerCase());
+    const key = item.slice(0, sep).trim();
+    const value = item.slice(sep + 1).trim();
+    if (key === "t") timestamps.push(value);
+    else if (key === "v1") candidates.push(value.toLowerCase());
   }
 
   const signatures = candidates
     .filter((sig) => HEX_SHA256_PATTERN.test(sig))
     .slice(0, WEBHOOK_MAX_SIGNATURE_CANDIDATES);
-
-  if (!timestampRaw || !UNIX_TIMESTAMP_PATTERN.test(timestampRaw) || signatures.length === 0) {
-    return { valid: false, reason: "Malformed signature header. Expected format: t={ts},v1={hash}" };
+  if (timestamps.length !== 1 || !UNIX_TIMESTAMP_PATTERN.test(timestamps[0]) || signatures.length === 0) {
+    return { valid: false, reason: "Malformed signature header. Expected format: t={unix_seconds},v1={hex_sha256}" };
   }
 
-  const timestamp = Number(timestampRaw);
+  const timestamp = Number(timestamps[0]);
   const drift = Math.abs(Math.floor(Date.now() / 1000) - timestamp);
   if (drift > WEBHOOK_SIGNATURE_TOLERANCE_SECONDS) {
     return { valid: false, reason: `Timestamp outside tolerance (drift: ${drift}s > ${WEBHOOK_SIGNATURE_TOLERANCE_SECONDS}s)` };
   }
 
-  const encoder = new TextEncoder();
-  const signedPayload = encoder.encode(`${timestamp}.${payload}`);
-
+  const signedPayload = new TextEncoder().encode(`${timestamp}.${payload}`);
   for (const secret of secrets) {
     const key = await crypto.subtle.importKey(
       "raw",
-      encoder.encode(secret),
+      new TextEncoder().encode(secret),
       { name: "HMAC", hash: "SHA-256" },
       false,
       ["verify"]
@@ -1213,6 +1233,8 @@ export default {
     if (url.pathname === "/api/v1/leads" && request.method === "POST") {
       try {
         const leadData = await request.json() as Record<string, any>;
+        const planKey = normalizeLeadPlan(leadData.plan ?? leadData.tier);
+        const planName = planKey ? LEAD_PLAN_NAMES[planKey] : null;
         const leadId = `pfl_lead_${crypto.randomUUID().substring(0, 8)}`;
         const timestamp = new Date().toISOString();
 
@@ -1238,15 +1260,14 @@ export default {
               body: JSON.stringify({
                 from: "PipeFish Labs <leads@pipefishlabs.io>",
                 to: [recipientEmail],
-                subject: `[Receipt ${receiptHash}] Technical Architecture Audit Confirmation — PipeFish Labs`,
+                subject: `[Receipt ${receiptHash}] Fit Call Request Received — PipeFish Labs`,
                 html: `
                   <div style="font-family:sans-serif;background:#06070C;color:#F0F4FF;padding:24px;border-radius:8px;">
-                    <h2 style="color:#00D4FF;">PipeFish Labs Enterprise Briefing Confirmed</h2>
-                    <p>Thank you for requesting an architecture review session for the <strong>${leadData.tier || "Growth"}</strong> tier.</p>
+                    <h2 style="color:#00D4FF;">Fit Call Request Received</h2>
+                    <p>Thanks for requesting a free 20-minute fit call${planName ? ` about the <strong>${planName}</strong> plan` : ""}. We'll email you to schedule it.</p>
                     <p><strong>Cryptographic Receipt Hash:</strong> <code>${receiptHash}</code></p>
                     <p><strong>Lead ID:</strong> <code>${leadId}</code></p>
-                    <p><a href="https://pipefishlabs.io/book-a-demo-contact/?intent=audit" style="display:inline-block;background:#E040FF;color:#06070C;padding:10px 20px;border-radius:6px;text-decoration:none;font-weight:bold;">Select Your Time on Cal.com &rarr;</a></p>
-                    <p style="color:#8A99AD;font-size:12px;">Zero-Data Retention (ZDR) Enclave Verified. NIST FIPS 203 PQC Encrypted.</p>
+                    <p><a href="https://pipefishlabs.io/book-a-demo-contact/?intent=fit" style="display:inline-block;background:#E040FF;color:#06070C;padding:10px 20px;border-radius:6px;text-decoration:none;font-weight:bold;">Pick a Time &rarr;</a></p>
                   </div>
                 `
               })
@@ -1266,11 +1287,11 @@ export default {
           status: "success",
           lead_id: leadId,
           receipt_hash: receiptHash,
-          tier: leadData.tier || "growth",
-          estimated_ops: leadData.ops || 3000,
+          plan: planKey,
+          tier: planKey,
           timestamp,
-          message: "Technical scoping session reserved. Our engineering leads will reach out within 15 minutes.",
-          calendar_booking_url: "https://pipefishlabs.io/book-a-demo-contact/?intent=audit",
+          message: "Fit call request received. We'll email you to schedule it.",
+          calendar_booking_url: "https://pipefishlabs.io/book-a-demo-contact/?intent=fit",
           resend_dispatch: {
             status: resendStatus,
             message: resendMessage,
@@ -1508,7 +1529,7 @@ export default {
             } else if (lower.includes("zdr") || lower.includes("retention") || lower.includes("enclave") || lower.includes("leak") || lower.includes("privacy")) {
               agentReply = "All payload states execute strictly inside RAM-only AWS Nitro and Intel SGX confidential enclaves with NIST FIPS 203 post-quantum encryption and guaranteed zero-byte disk retention.";
             } else if (lower.includes("price") || lower.includes("pricing") || lower.includes("cost") || lower.includes("asaas") || lower.includes("tier")) {
-              agentReply = "Our Agent-Swarm-as-a-Service pricing starts at $2,500 monthly for the Starter Tier up to $8,500 for Enterprise Autonomous swarms, scaling predictably with your task volume.";
+              agentReply = "Plans start with Capture at $499/month plus a one-time setup fee ($750 founding, $1,500 standard). Capture + Recover is $899/month, and Operations, which adds an Approval Desk workflow, is $1,499/month. Custom work starts with a $750 paid discovery, credited toward implementation. Founding pricing covers our first five deployments. Full details: pipefishlabs.io/services-solutions/#pricing";
             } else if (lower.includes("carrier") || lower.includes("twilio") || lower.includes("vapi") || lower.includes("phone") || lower.includes("call")) {
               agentReply = "Our edge gateway connects natively to Twilio, Vapi, and Retell webhooks, streaming sub-250 millisecond voice responses and automated missed call text-back sequences.";
             } else if (lower.includes("mcp") || lower.includes("connector") || lower.includes("claude") || lower.includes("cursor")) {

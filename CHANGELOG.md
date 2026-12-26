@@ -7,12 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Services & Pricing (`/services-solutions/`)**: Rebuilt around three offers, Capture (AI receptionist and missed-call text-back), Recover (Revenue Recovery Engine) and Control (Operations Approval Desk), with Control Plane Lite included in every plan.
+- **Pricing reset**: Replaced the Starter/Growth/Enterprise swarm tiers, price ranges and "unlimited" scope with setup fee + capped monthly plans (Capture $499, Capture + Recover $899, Operations $1,499, Custom from $2,500), founding setup pricing for the first five deployments, a module price table and starting prices for the advanced and custom catalog.
+- **Booking drawer**: Consolidated the three copies (`/`, `/services-solutions/`, `/demo/`) into `assets/pfl-booking.js`, the single source of plan prices. A failed `/api/v1/leads` request now shows an error with a contact fallback instead of a fabricated confirmation.
+- **Fit call**: The free 90-minute architecture audit CTAs now offer a free 20-minute fit call; custom work starts with a $750 paid discovery, credited toward implementation.
+- **Chatbot pricing replies** (`index.html`, `src/index.ts`) quote the new plans.
+
 ### Security
-- **Edge webhook receiver fails closed (`POST /api/v1/webhooks/:agent_key`)**: Signature verification is now mandatory; requests without a valid `X-PipeFish-Signature` (or `X-Signature`) get `401` (CWE-306). The hard-coded fallback signing secret is removed; with no `WEBHOOK_SECRET` configured the receiver answers `503` and logs a structured `webhook.secret_unconfigured` warning (CWE-798). Set the secret with `npx wrangler secret put WEBHOOK_SECRET`.
-- **HMAC verification hardening**: Digests are compared with WebCrypto `crypto.subtle.verify`; non-numeric timestamps, which previously skipped the ±300 s replay window check, are rejected as malformed.
+- **Webhook authentication (`src/index.ts`)**: `POST /api/v1/webhooks/:agent_key` now requires a valid `X-PipeFish-Signature` on every request, verified before routing. Previously a request without the header skipped verification. The hard-coded fallback secret is gone, so the endpoint returns `503` until `WEBHOOK_SECRET` is set. The signature parser is now strict: a non-numeric timestamp used to slip past the 300 s replay window. Each `v1` must be 64 hex characters (case-insensitive, up to four for rotation), and comparison uses `crypto.subtle.verify`.
+- **Lead email (`src/index.ts`)**: The plan name in the confirmation email comes from a server-side allowlist instead of the raw `tier` field, so request input never reaches the email HTML. The email now offers the 20-minute fit call and no longer claims PQC encryption.
 - **SDK playground (`sdk/index.html`)** no longer pre-fills or collects a signing secret: the page loads third-party analytics, so the exported curl/Node/Python/Go snippets read `WEBHOOK_SECRET` from the caller's environment and sign the exact bytes they send.
 - **Secret scanner** no longer allowlists the old default value and adds a CRITICAL `webhook_signing_secret_literal` rule, so a bare `whsec_…` literal (for example `x || "whsec_…"` or `value="whsec_…"`) fails `--scan-strict`.
 - **Voice webhooks verify the carrier (`/api/v1/webhooks/voice/twilio`, `/api/v1/webhooks/voice/vapi`)**: Twilio requests must carry a valid `X-Twilio-Signature` (HMAC-SHA1 over URL and sorted form parameters, or a signed `bodySHA256` for JSON), keyed with `TWILIO_AUTH_TOKEN`. Vapi requests must present the server URL secret (`X-Vapi-Secret` or Bearer), compared in constant time against `VAPI_WEBHOOK_SECRET`. Both routes answer `503` while their secret is unset and `401` on a failed check. `scripts/verify_live_edge.{js,py}` sign when the secrets are exported and otherwise verify the fail-closed responses.
+- **Generic receiver logging**: Fail-closed and rejected requests log structured `webhook.secret_unconfigured` / `webhook.signature_rejected` events with a request reference, and the 503 names the `npx wrangler secret put` remediation in the log only.
+- **Governance scope**: `GOVERNANCE.md` §4.2 now limits the fail-closed claim to the authenticated webhook routes and states that `POST /api/v1/mailhooks/inbound` does not authenticate senders yet.
+
+### Removed
+- ASaaS savings calculator (headcount-savings estimates) and the Lemon Squeezy checkout links tied to the retired tiers.
+- Aggregate outcome claims ($240K average savings, 87%/78% reductions, 4.2x, 99.99%, $1.4M+) from the homepage and benefits page, replaced with offer facts.
+
+### Added
+- `tests/test_plan_catalog.py`: keeps the static plan table and JSON-LD in sync with `assets/pfl-booking.js` and blocks retired tiers and claims.
+- `tests/pfl_booking.test.js`: drawer behaviour, including the failure path.
+- `tests/worker_webhook_security.test.js`: webhook authentication (missing secret, missing, wrong or expired signature, rotation) and lead email plan allowlisting, run against the real Worker.
 
 ## [2.4.0] — 2026-09-02
 

@@ -158,8 +158,8 @@ Cloudflare **Workers Builds** is connected to this repository and deploys on
 every push to `main`. It runs the build command declared in `wrangler.jsonc`,
 so no build step needs configuring in the dashboard and no build secrets are
 needed. The Worker does need three runtime secrets, `WEBHOOK_SECRET`,
-`TWILIO_AUTH_TOKEN` and `VAPI_WEBHOOK_SECRET`; see
-[Runtime secrets](#runtime-secrets).
+`TWILIO_AUTH_TOKEN` and `VAPI_WEBHOOK_SECRET`, plus the optional
+`RESEND_API_KEY`; see [Runtime secrets](#runtime-secrets).
 
 To deploy by hand instead:
 
@@ -207,11 +207,26 @@ To rotate without downtime, set `WEBHOOK_SECRET` to `new_secret,old_secret`,
 move every sender to the new secret, then set it to `new_secret` alone.
 
 Senders sign `<unix_seconds>.<raw_body>` with HMAC-SHA256 and send
-`X-PipeFish-Signature: t=<unix_seconds>,v1=<hex_digest>`:
+`X-PipeFish-Signature: t=<unix_seconds>,v1=<hex_digest>`. `t` must appear once
+as plain digits and each `v1` must be 64 hex characters; a sender may include
+up to four `v1=` values while rotating.
+
+`wrangler secret put` stores the value on the Worker only, so a shell that signs
+requests needs its own copy. Read it without echoing or writing it to shell
+history, and check it is set before signing:
 
 ```bash
+read -rsp 'WEBHOOK_SECRET: ' WEBHOOK_SECRET && echo && export WEBHOOK_SECRET
+```
+
+The digest is computed by a process that reads the key from its environment,
+so the key never appears in a command line (`openssl dgst -hmac "$KEY"` would
+expose it to other local users through the process list):
+
+```bash
+: "${WEBHOOK_SECRET:?export WEBHOOK_SECRET first}"
 body='{"event":"ping"}'; ts=$(date +%s)
-sig=$(printf '%s.%s' "$ts" "$body" | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" | sed 's/^.*= //')
+sig=$(printf '%s.%s' "$ts" "$body" | python3 -c 'import hashlib, hmac, os, sys; print(hmac.new(os.environ["WEBHOOK_SECRET"].encode(), sys.stdin.buffer.read(), hashlib.sha256).hexdigest())')
 curl -X POST https://pipefishlabs.io/api/v1/webhooks/receptionist \
   -H 'Content-Type: application/json' \
   -H "X-PipeFish-Signature: t=${ts},v1=${sig}" \
@@ -250,6 +265,10 @@ server URL; it also accepts `new,old` during rotation.
 `npm run verify:edge` (and `scripts/verify_live_edge.py`) signs its voice
 requests when `TWILIO_AUTH_TOKEN` and `VAPI_WEBHOOK_SECRET` are exported in
 your shell. Without them it checks that the live routes reject unsigned calls.
+
+`RESEND_API_KEY` is optional: it sends the lead confirmation email from
+`POST /api/v1/leads`. While it is unset the email is skipped and reported as
+simulated.
 
 ### Notes on domains
 
