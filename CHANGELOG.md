@@ -5,6 +5,22 @@ All notable changes to the PipeFish Labs autonomous multi-agent platform and SDK
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+- **Lead intake (`POST /api/v1/leads`)**: Moved to `src/leads.ts` and hardened.
+  - The auto-confirmation to the submitted address is removed. It let anyone use the endpoint to send mail to third parties. The drawer shows the lead reference on screen instead.
+  - Lead notifications go only to the team inbox (`LEADS_NOTIFY_TO`), as plain text with no HTML part. The subject carries only the plan name and lead ID.
+  - Server-side validation: `name`, `email` and `company` are required, the email format is checked, every field has a length cap and control characters are rejected. `plan` is limited to `capture`, `capture-recover`, `operations` and `custom`.
+  - Abuse controls: a site-origin check for browser callers, and Cloudflare Rate Limiting per IP (5/min) and per address (3/min, keyed on a SHA-256 of the address). Bodies are capped at 16 KiB and must be `application/json`.
+  - Leads are written to D1 (`LEADS_DB`, schema in `db/d1/migrations/`) before success is returned. If D1 is unavailable, success requires the team notification to be accepted; otherwise the endpoint returns `503`. Success responses no longer carry the decorative `receipt_hash` or echo the submitted address.
+
+### Changed
+- `scripts/verify_live_edge.{js,py}` check the leads endpoint with a payload that must fail validation, so production checks no longer create leads.
+
+### Removed
+- `tests/test_resend_hook.py`, which asserted on hand-built dicts for the removed submitter confirmation. It is replaced by `tests/leads_intake.test.js` (handler behaviour against the real D1 schema) and `tests/test_leads_d1_migration.py` (schema, plus drift checks against the Worker and `wrangler.jsonc`).
+
 ## [2.4.0] — 2026-09-02
 
 ### Added

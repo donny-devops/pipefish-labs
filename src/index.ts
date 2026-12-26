@@ -8,10 +8,13 @@
  * - Autonomous Multi-Agent DAG Execution Graph Dispatcher (26 Nodes)
  * - Cron Trigger Scheduled Task Handler for periodic log triage & compliance auditing
  * - High-speed edge status & security telemetry endpoints
+ * - Validated, rate-limited lead intake persisted to D1 (src/leads.ts)
  * - Static asset fallback for edge delivery
  */
 
-export interface Env {
+import { handleLeadIntake, type LeadEnv } from "./leads";
+
+export interface Env extends LeadEnv {
   ASSETS: Fetcher;
   ENVIRONMENT?: string;
   WEBHOOK_SECRET?: string;
@@ -929,77 +932,11 @@ export default {
       });
     }
 
-    // 7c. Enterprise Lead & Architecture Audit Intake API (/api/v1/leads)
+    // 7c. Lead intake for the fit-call booking drawer (/api/v1/leads).
+    // Validation, abuse controls and persistence live in src/leads.ts.
     if (url.pathname === "/api/v1/leads" && request.method === "POST") {
-      try {
-        const leadData = await request.json() as Record<string, any>;
-        const leadId = `pfl_lead_${crypto.randomUUID().substring(0, 8)}`;
-        const timestamp = new Date().toISOString();
-
-        const recipientEmail = leadData.work_email || leadData.email || "ciso@enterprise.com";
-        const receiptInput = `${leadId}:${recipientEmail}:${timestamp}`;
-        const encoder = new TextEncoder();
-        const hashBuf = await crypto.subtle.digest("SHA-256", encoder.encode(receiptInput));
-        const hashArray = Array.from(new Uint8Array(hashBuf));
-        const receiptHash = "0x" + hashArray.map(b => b.toString(16).padStart(2, "0")).join("").substring(0, 32).toUpperCase();
-
-        const resendApiKey = (env as any).RESEND_API_KEY;
-        let resendStatus = "SIMULATED_SUCCESS";
-        let resendMessage = "Confirmation email queued for automated dispatch (simulated environment).";
-
-        if (resendApiKey && (leadData.work_email || leadData.email)) {
-          try {
-            const resendRes = await fetch("https://api.resend.com/emails", {
-              method: "POST",
-              headers: {
-                "Authorization": `Bearer ${resendApiKey}`,
-                "Content-Type": "application/json",
-              },
-              body: JSON.stringify({
-                from: "PipeFish Labs <leads@pipefishlabs.io>",
-                to: [recipientEmail],
-                subject: `[Receipt ${receiptHash}] Technical Architecture Audit Confirmation — PipeFish Labs`,
-                html: `
-                  <div style="font-family:sans-serif;background:#06070C;color:#F0F4FF;padding:24px;border-radius:8px;">
-                    <h2 style="color:#00D4FF;">PipeFish Labs Enterprise Briefing Confirmed</h2>
-                    <p>Thank you for requesting an architecture review session for the <strong>${leadData.tier || "Growth"}</strong> tier.</p>
-                    <p><strong>Cryptographic Receipt Hash:</strong> <code>${receiptHash}</code></p>
-                    <p><strong>Lead ID:</strong> <code>${leadId}</code></p>
-                    <p><a href="https://pipefishlabs.io/book-a-demo-contact/?intent=audit" style="display:inline-block;background:#E040FF;color:#06070C;padding:10px 20px;border-radius:6px;text-decoration:none;font-weight:bold;">Select Your Time on Cal.com &rarr;</a></p>
-                    <p style="color:#8A99AD;font-size:12px;">Zero-Data Retention (ZDR) Enclave Verified. NIST FIPS 203 PQC Encrypted.</p>
-                  </div>
-                `
-              })
-            });
-            if (resendRes.ok) {
-              resendStatus = "DELIVERED";
-              resendMessage = `Instant confirmation email dispatched to ${recipientEmail} via Resend.`;
-            } else {
-              resendStatus = "API_RESPONDED_ERROR";
-            }
-          } catch {
-            resendStatus = "FALLBACK_QUEUED";
-          }
-        }
-
-        return jsonResponse({
-          status: "success",
-          lead_id: leadId,
-          receipt_hash: receiptHash,
-          tier: leadData.tier || "growth",
-          estimated_ops: leadData.ops || 3000,
-          timestamp,
-          message: "Technical scoping session reserved. Our engineering leads will reach out within 15 minutes.",
-          calendar_booking_url: "https://pipefishlabs.io/book-a-demo-contact/?intent=audit",
-          resend_dispatch: {
-            status: resendStatus,
-            message: resendMessage,
-            recipient: recipientEmail
-          }
-        });
-      } catch {
-        return jsonResponse({ error: "Invalid JSON lead payload" }, 400);
-      }
+      const result = await handleLeadIntake(request, env, ctx);
+      return jsonResponse(result.body, result.status, result.headers);
     }
 
     // 8. Real-time Security & Compliance Assessment API
