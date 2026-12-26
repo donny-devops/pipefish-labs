@@ -311,6 +311,9 @@ describe('Lead intake: validation rejects', () => {
     ['email domain starting with a hyphen', { ...VALID, email: 'jane@-example.com' }, { email: 'invalid_format' }],
     ['email local part over 64', { ...VALID, email: `${'a'.repeat(65)}@example.com` }, { email: 'invalid_format' }],
     ['email list injection', { ...VALID, email: 'a@example.com,b@example.com' }, { email: 'invalid_format' }],
+    ['email local part with a leading dot', { ...VALID, email: '.jane@example.com' }, { email: 'invalid_format' }],
+    ['email local part with a trailing dot', { ...VALID, email: 'jane.@example.com' }, { email: 'invalid_format' }],
+    ['email local part with repeated dots', { ...VALID, email: 'jane..doe@example.com' }, { email: 'invalid_format' }],
     ['number for name', { ...VALID, name: 42 }, { name: 'invalid_type' }],
     ['array for email', { ...VALID, email: ['jane@example.com'] }, { email: 'invalid_type' }],
     ['object for company', { ...VALID, company: { toString: 'x' } }, { company: 'invalid_type' }],
@@ -322,6 +325,7 @@ describe('Lead intake: validation rejects', () => {
     ['phone with letters', { ...VALID, phone: 'call me maybe' }, { phone: 'invalid_format' }],
     ['phone with too few digits', { ...VALID, phone: '555-01' }, { phone: 'invalid_format' }],
     ['phone with too many digits', { ...VALID, phone: '+1234567890123456' }, { phone: 'invalid_format' }],
+    ['phone starting with two parentheses', { ...VALID, phone: '((555) 010-2030' }, { phone: 'invalid_format' }],
   ];
 
   for (const [label, body, fields] of cases) {
@@ -346,6 +350,18 @@ describe('Lead intake: validation rejects', () => {
       assert.equal(db.rows().length, 0);
     });
   }
+
+  test('accepts dotted local parts and parenthesised area codes', async () => {
+    for (const body of [
+      { ...VALID, email: 'jane.q.doe+leads@example.com' },
+      { ...VALID, phone: '(555) 010-2030' },
+      { ...VALID, phone: '+1 (555) 010-2030' },
+    ]) {
+      const { call } = setup({ notify: true });
+      const result = await call(body);
+      assert.equal(result.status, 200, JSON.stringify(body));
+    }
+  });
 
   test('accepts multi-line free text and phone extensions', async () => {
     const { db, call } = setup();
@@ -597,8 +613,12 @@ describe('Lead intake: logging', () => {
     const failing = setup({ d1Error: new Error('D1_ERROR: disk I/O error') });
     await failing.call(VALID);
 
+    // A path is a valid source, so an address smuggled into it is stored but must not reach the logs.
+    await call({ ...VALID, source: '/contact/leak.me%40example.com' });
+    await call({ ...VALID, source: '/leak2@example.com/' });
+
     const serialised = JSON.stringify([...logs, ...failing.logs]);
-    for (const value of ['jane@example.com', 'Jane@Example.com', 'Jane Doe', 'Acme Home Services', '010-2030', 'Missed calls']) {
+    for (const value of ['jane@example.com', 'Jane@Example.com', 'Jane Doe', 'Acme Home Services', '010-2030', 'Missed calls', 'leak.me', 'leak2@']) {
       assert.equal(serialised.includes(value), false, `log output leaked "${value}"`);
     }
     assert.ok(logs.some((entry) => entry.event === 'lead_accepted'));

@@ -301,8 +301,13 @@ describe('/trust/ CISO form: lead failure paths', () => {
     },
     { name: 'rate limited', fetch: () => jsonResponse(429, { status: 'error', error: 'rate_limited' }), expect: /Wait a minute/ },
     { name: 'intake unavailable', fetch: () => jsonResponse(503, { status: 'error', error: 'lead_intake_unavailable' }), expect: /temporarily unavailable/ },
-    { name: 'network error', fetch: () => Promise.reject(new TypeError('Failed to fetch')), expect: /network request failed/ },
-    { name: '200 without a lead id', fetch: () => jsonResponse(200, { status: 'success' }), expect: /Unexpected response \(HTTP 200\)/ },
+    { name: 'network error', fetch: () => Promise.reject(new TypeError('Failed to fetch')), unconfirmed: true },
+    { name: '200 without a lead id', fetch: () => jsonResponse(200, { status: 'success' }), unconfirmed: true },
+    {
+      name: '200 with a non-JSON body',
+      fetch: () => Promise.resolve({ ok: true, status: 200, json: () => Promise.reject(new SyntaxError('bad json')) }),
+      unconfirmed: true,
+    },
     {
       name: 'non-JSON error body',
       fetch: () => Promise.resolve({ ok: false, status: 500, json: () => Promise.reject(new SyntaxError('bad json')) }),
@@ -311,20 +316,44 @@ describe('/trust/ CISO form: lead failure paths', () => {
   ];
 
   for (const c of cases) {
-    test(`${c.name}: reports "not recorded" and never fabricates a receipt`, async () => {
+    test(`${c.name}: reports ${c.unconfirmed ? '"unconfirmed"' : '"not recorded"'} and never fabricates a receipt`, async () => {
       const page = loadPage({ leadFetch: c.fetch });
       await page.submit();
 
       const text = textOf(page.banner);
       assert.equal(page.banner.getAttribute('data-state'), 'warn');
-      assert.match(text, /your request was not recorded\./);
-      assert.match(text, c.expect);
+      if (c.unconfirmed) {
+        assert.match(text, /we could not confirm that your request was recorded\./);
+        assert.match(text, /please do not submit again/);
+        assert.match(text, /pipefish\.labs@gmail\.com/);
+        assert.doesNotMatch(text, /not recorded|submit again shortly|Check your connection/);
+      } else {
+        assert.match(text, /your request was not recorded\./);
+        assert.match(text, c.expect);
+      }
       assert.doesNotMatch(text, /Lead reference|0xLEAD|receipt/i);
       assert.equal(page.downloads.length, 1, 'the locally generated package is still delivered');
       assert.equal(page.button.disabled, false);
       assert.equal(page.button.innerHTML, ORIGINAL_BUTTON_LABEL);
     });
   }
+
+  test('downloads the package without waiting for the lead request to finish', async () => {
+    let respond;
+    const page = loadPage({ leadFetch: () => new Promise((resolve) => { respond = resolve; }) });
+    const submitted = page.submit();
+    for (let i = 0; i < 50 && page.downloads.length === 0; i += 1) await new Promise((r) => setImmediate(r));
+
+    assert.equal(page.downloads.length, 1, 'download must not wait for the network');
+    assert.equal(page.leadCalls.length, 1);
+    assert.equal(page.button.disabled, true, 'button stays busy until the request settles');
+
+    respond(jsonResponse(200, { status: 'success', lead_id: 'pfl_lead_late0001' }));
+    await submitted;
+    assert.equal(page.banner.getAttribute('data-state'), 'ok');
+    assert.match(textOf(page.banner), /pfl_lead_late0001/);
+    assert.equal(page.downloads.length, 1);
+  });
 
   test('shows an error and restores the button when the seal cannot be computed', async () => {
     const page = loadPage({ digest: () => Promise.reject(new Error('SubtleCrypto unavailable')) });
@@ -410,18 +439,25 @@ describe('/trust/ mutual NDA form: lead intake', () => {
     },
     { name: 'rate limited', fetch: () => jsonResponse(429, { status: 'error', error: 'rate_limited' }), expect: /Wait a minute/ },
     { name: 'intake unavailable', fetch: () => jsonResponse(503, { status: 'error', error: 'lead_intake_unavailable' }), expect: /temporarily unavailable/ },
-    { name: 'network error', fetch: () => Promise.reject(new TypeError('Failed to fetch')), expect: /network request failed/ },
-    { name: '200 without a lead id', fetch: () => jsonResponse(200, { status: 'success' }), expect: /Unexpected response \(HTTP 200\)/ },
+    { name: 'non-JSON error body', fetch: () => Promise.resolve({ ok: false, status: 500, json: () => Promise.reject(new SyntaxError('bad json')) }), expect: /Unexpected response \(HTTP 500\)/ },
+    { name: 'network error', fetch: () => Promise.reject(new TypeError('Failed to fetch')), unconfirmed: true },
+    { name: '200 without a lead id', fetch: () => jsonResponse(200, { status: 'success' }), unconfirmed: true },
   ];
 
   for (const c of failures) {
-    test(`${c.name}: says "not recorded" and keeps the form filled in`, async () => {
+    test(`${c.name}: says ${c.unconfirmed ? '"unconfirmed"' : '"not recorded"'} and keeps the form filled in`, async () => {
       const page = loadPage({ leadFetch: c.fetch });
       await page.submitNda();
 
       assert.equal(page.ndaFeedback.getAttribute('data-state'), 'warn');
-      assert.match(page.ndaFeedback.textContent, /^⚠️ Your NDA request was not recorded\. /);
-      assert.match(page.ndaFeedback.textContent, c.expect);
+      if (c.unconfirmed) {
+        assert.match(page.ndaFeedback.textContent, /^⚠️ We could not confirm that your NDA request was recorded\. /);
+        assert.match(page.ndaFeedback.textContent, /please do not submit again/);
+        assert.doesNotMatch(page.ndaFeedback.textContent, /not recorded|Check your connection/);
+      } else {
+        assert.match(page.ndaFeedback.textContent, /^⚠️ Your NDA request was not recorded\. /);
+        assert.match(page.ndaFeedback.textContent, c.expect);
+      }
       assert.doesNotMatch(page.ndaFeedback.textContent, /reference|received|inbox/i);
       assert.equal(page.ndaForm.resets, 0);
       assert.equal(page.ndaButton.disabled, false);

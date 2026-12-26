@@ -143,9 +143,11 @@ const NO_STORE_HEADERS: Readonly<Record<string, string>> = Object.freeze({ "Cach
 const SINGLE_LINE_FORBIDDEN = /[\u0000-\u001F\u007F-\u009F\u2028\u2029\u202A-\u202E\u2066-\u2069]/;
 // Same set, but free text keeps tab, LF and CR.
 const MULTI_LINE_FORBIDDEN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u2028\u2029\u202A-\u202E\u2066-\u2069]/;
-// Applied to the lower-cased address. Local part ≤ 64 is checked separately.
-const EMAIL_PATTERN = /^[a-z0-9.!#$%&'*+\/=?^_`{|}~-]+@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
-const PHONE_PATTERN = /^\+?[0-9][0-9 ().-]*(?:\s*(?:x|ext\.?)\s*[0-9]{1,6})?$/i;
+// Applied to the lower-cased address. The local part is dot-separated atoms (no leading,
+// trailing or repeated dots); its 64-character cap is checked separately.
+const EMAIL_PATTERN = /^[a-z0-9!#$%&'*+\/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+\/=?^_`{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+// An optional "+" and an optional "(" before the first digit, so "(555) 010-2030" is accepted.
+const PHONE_PATTERN = /^\+?\(?[0-9][0-9 ().-]*(?:\s*(?:x|ext\.?)\s*[0-9]{1,6})?$/i;
 const PHONE_EXTENSION = /\s*(?:x|ext\.?)\s*[0-9]{1,6}$/i;
 const SOURCE_PATTERN = /^\/[A-Za-z0-9._~!$&'()*+,;=:@%\/-]*$/;
 
@@ -559,7 +561,7 @@ export async function handleLeadIntake(
     event: "lead_accepted",
     lead_id: record.id,
     plan: record.plan,
-    source: record.source,
+    // `source` is request-controlled (a path can carry an address), so it is stored but never logged.
     stored,
     forwarded,
   });

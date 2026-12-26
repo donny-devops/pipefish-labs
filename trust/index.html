@@ -385,6 +385,7 @@
     checkLiveSecurityAssessment();
 
     const LEADS_ENDPOINT = '/api/v1/leads';
+    const LEADS_CONTACT_EMAIL = 'pipefish.labs@gmail.com';
 
     // Framework labels recorded with the lead so the team knows what was requested.
     const CISO_FRAMEWORK_LABELS = {
@@ -428,6 +429,8 @@
     }
 
     // Resolves to { recorded: true, leadId } only when the edge confirms the write. Never throws.
+    // { unconfirmed: true } means the write may have happened (lost response, or a 2xx without a
+    // usable body), so the visitor is told not to resubmit; every other failure is a definite "not recorded".
     async function submitLead(payload) {
       let res;
       try {
@@ -438,7 +441,7 @@
         });
       } catch (err) {
         console.warn('Lead request failed', err);
-        return { recorded: false, status: 0, error: 'network_error', fields: {} };
+        return { recorded: false, unconfirmed: true, status: 0, error: 'network_error', fields: {} };
       }
       let data = null;
       try {
@@ -451,6 +454,7 @@
       }
       return {
         recorded: false,
+        unconfirmed: res.ok,
         status: res.status,
         error: data && typeof data.error === 'string' ? data.error : 'unexpected_response',
         fields: data && data.fields && typeof data.fields === 'object' ? data.fields : {}
@@ -469,7 +473,9 @@
       }
       if (result.status === 429) return 'Too many requests from this network. Wait a minute and submit again.';
       if (result.status === 503) return 'Our intake service is temporarily unavailable. Please submit again shortly.';
-      if (result.error === 'network_error') return 'The network request failed. Check your connection and submit again.';
+      if (result.unconfirmed) {
+        return 'To avoid a duplicate request, please do not submit again. If you do not hear from us within one business day, email ' + LEADS_CONTACT_EMAIL + '.';
+      }
       return 'Unexpected response (HTTP ' + result.status + '). Please submit again shortly.';
     }
 
@@ -531,7 +537,10 @@
           showNdaFeedback(fb, 'ok', '✅ NDA request received (reference ' + lead.leadId + '). Our team will follow up by email.');
           form.reset();
         } else {
-          showNdaFeedback(fb, 'warn', '⚠️ Your NDA request was not recorded. ' + leadFailureMessage(lead, NDA_FIELD_LABELS));
+          const ndaHeadline = lead.unconfirmed
+            ? '⚠️ We could not confirm that your NDA request was recorded. '
+            : '⚠️ Your NDA request was not recorded. ';
+          showNdaFeedback(fb, 'warn', ndaHeadline + leadFailureMessage(lead, NDA_FIELD_LABELS));
         }
       } finally {
         btn.disabled = false;
@@ -677,9 +686,10 @@
       const sealHash = "0x" + hashArray.map(b => b.toString(16).padStart(2, "0")).join("").toUpperCase();
       cisoPackage.cryptographic_integrity_seal = sealHash;
 
-      // Record the request with the edge lead intake. The package itself is generated
-      // locally, so the download does not depend on the write; the banner reports it honestly.
-      const lead = await submitLead(buildCisoLeadPayload({
+      // Record the request with the edge lead intake. The package is generated locally, so the
+      // request starts here but is awaited only after the download: a stalled connection never
+      // holds the file back. submitLead never rejects. The banner reports the outcome honestly.
+      const leadPromise = submitLead(buildCisoLeadPayload({
         name: name,
         email: email,
         company: comp,
@@ -701,6 +711,8 @@
       document.body.removeChild(dlLink);
       URL.revokeObjectURL(dlUrl);
 
+      const lead = await leadPromise;
+
       const details = [
         [{ text: 'Organization: ' }, { text: comp, strong: true }, { text: ' · Email: ' }, { text: email, strong: true }],
         [{ text: 'SHA-256 Seal: ' }, { text: sealHash, color: 'var(--cyan)' }]
@@ -713,7 +725,9 @@
         ]);
       } else {
         renderCisoBanner(banner, 'warn', [
-          [{ text: '⚠️ Audit package downloaded, but your request was not recorded.' }],
+          [{ text: lead.unconfirmed
+            ? '⚠️ Audit package downloaded, but we could not confirm that your request was recorded.'
+            : '⚠️ Audit package downloaded, but your request was not recorded.' }],
           [{ text: leadFailureMessage(lead, CISO_FIELD_LABELS) }],
           ...details
         ]);
