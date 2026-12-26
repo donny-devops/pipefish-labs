@@ -549,7 +549,7 @@ python sdk/mcp_server.py
               <label style="font-size:0.8rem;color:#8A99AD;font-weight:600;">HMAC-SHA256 SIGNING SECRET</label>
               <button onclick="regenerateSignature()" style="background:none;border:none;color:#00D4FF;font-size:0.75rem;cursor:pointer;text-decoration:underline;">Re-compute Signature</button>
             </div>
-            <input type="text" id="webhook-secret-input" value="whsec_pipefish_labs_default_edge_secret" style="width:100%;box-sizing:border-box;background:#06070C;border:1px solid rgba(255,255,255,0.12);border-radius:6px;color:#8A99AD;padding:7px 10px;font-family:monospace;font-size:0.8rem;outline:none;">
+            <input type="text" id="webhook-secret-input" value="" placeholder="Paste your WEBHOOK_SECRET (never shipped in this page)" autocomplete="off" spellcheck="false" style="width:100%;box-sizing:border-box;background:#06070C;border:1px solid rgba(255,255,255,0.12);border-radius:6px;color:#8A99AD;padding:7px 10px;font-family:monospace;font-size:0.8rem;outline:none;">
             <div style="margin-top:6px;font-size:0.75rem;color:#8A99AD;font-family:monospace;word-break:break-all;">
               <span style="color:#E040FF;">X-PipeFish-Signature:</span> <span id="webhook-computed-sig" style="color:#27C93F;">Computing...</span>
             </div>
@@ -1116,6 +1116,7 @@ SDKs: Python <span class="t-success">v2.4.0</span> · TypeScript <span class="t-
   let currentSignature = '';
 
   async function computeHmacSignature(secret, body) {
+    if (!secret) return '';
     try {
       const ts = Math.floor(Date.now() / 1000);
       const enc = new TextEncoder();
@@ -1133,7 +1134,7 @@ SDKs: Python <span class="t-success">v2.4.0</span> · TypeScript <span class="t-
         .join('');
       return `t=${ts},v1=${hashHex}`;
     } catch {
-      return `t=${Math.floor(Date.now() / 1000)},v1=0xmock_sig_hash`;
+      return '';
     }
   }
 
@@ -1143,7 +1144,7 @@ SDKs: Python <span class="t-success">v2.4.0</span> · TypeScript <span class="t-
     const sigSpan = document.getElementById('webhook-computed-sig');
     sigSpan.textContent = 'Computing...';
     currentSignature = await computeHmacSignature(secret, body);
-    sigSpan.textContent = currentSignature;
+    sigSpan.textContent = currentSignature || 'Not signed. Enter your WEBHOOK_SECRET above; unsigned requests to /api/v1/webhooks/:agent_key are rejected with 401.';
     updateCodeSnippet();
   }
 
@@ -1200,11 +1201,12 @@ SDKs: Python <span class="t-success">v2.4.0</span> · TypeScript <span class="t-
     const contentType = isJson ? 'application/json' : 'application/x-www-form-urlencoded';
     const pre = document.getElementById('code-snippet-pre');
     if (!pre) return;
+    const snippetSignature = currentSignature || 't=<unix_seconds>,v1=<hex_hmac_sha256_of_t.body>';
 
     if (currentExportLang === 'curl') {
       pre.textContent = `curl -X POST "https://pipefishlabs.io${url}" \\
   -H "Content-Type: ${contentType}" \\
-  -H "X-PipeFish-Signature: ${currentSignature}" \\
+  -H "X-PipeFish-Signature: ${snippetSignature}" \\
   -H "X-Client-ID: developer_sandbox" \\
   --data '${body.replace(/'/g, "'\\''")}'`;
     } else if (currentExportLang === 'node') {
@@ -1216,7 +1218,7 @@ const response = await fetch(url, {
   method: 'POST',
   headers: {
     'Content-Type': '${contentType}',
-    'X-PipeFish-Signature': '${currentSignature}',
+    'X-PipeFish-Signature': '${snippetSignature}',
     'X-Client-ID': 'developer_sandbox'
   },
   body: ${isJson ? 'JSON.stringify(payload)' : 'payload'}
@@ -1232,7 +1234,7 @@ import requests
 url = "https://pipefishlabs.io${url}"
 headers = {
     "Content-Type": "${contentType}",
-    "X-PipeFish-Signature": "${currentSignature}",
+    "X-PipeFish-Signature": "${snippetSignature}",
     "X-Client-ID": "developer_sandbox"
 }
 payload = ${isJson ? body : `"""${body}"""`}
@@ -1257,7 +1259,7 @@ func main() {
 
 \treq, _ := http.NewRequest("POST", url, bytes.NewBuffer(payload))
 \treq.Header.Set("Content-Type", "${contentType}")
-\treq.Header.Set("X-PipeFish-Signature", "${currentSignature}")
+\treq.Header.Set("X-PipeFish-Signature", "${snippetSignature}")
 \treq.Header.Set("X-Client-ID", "developer_sandbox")
 
 \tclient := &http.Client{}
@@ -1313,7 +1315,7 @@ func main() {
         method: 'POST',
         headers: {
           'Content-Type': contentType,
-          'X-PipeFish-Signature': currentSignature,
+          ...(currentSignature ? { 'X-PipeFish-Signature': currentSignature } : {}),
           'X-Client-ID': 'interactive_sandbox'
         },
         body: body

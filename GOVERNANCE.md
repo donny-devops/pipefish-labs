@@ -77,8 +77,9 @@ PipeFish Labs operates an **Autonomous AI Multi-Agent Mesh and Zero-Trust Operat
 
 ### 4.2 Webhook & Mailhook Verification Protocol
 - All incoming webhooks and mailhooks mandate **HMAC-SHA256 signature verification**:
-  - Header: `X-PipeFish-Signature: sha256=<hex_digest>`
-  - Timestamp Replay Window: Maximum allowable skew of `±300 seconds` (`X-PipeFish-Timestamp`).
+  - Header: `X-PipeFish-Signature: t=<unix_seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw_body>")>`
+  - Timestamp Replay Window: Maximum allowable skew of `±300 seconds`, using the `t` value signed into the header.
+  - Fail-Closed Enforcement: Requests without a valid signature are rejected with `401`; the edge receiver answers `503` while no signing secret (`WEBHOOK_SECRET`) is configured. There is no default secret.
   - Idempotency: All webhook event IDs are deduplicated in Redis sliding-window caches.
 
 ### 4.3 Network Enclaves, VPS & IDS/IPS

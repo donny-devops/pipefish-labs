@@ -104,7 +104,6 @@ MOCK_ALLOWLIST_PATTERNS = [
     re.compile(r'(?i)example'),
     re.compile(r'whsec_test_secret_'),
     re.compile(r'whsec_sample_secret_'),
-    re.compile(r'whsec_pipefish_labs_default_edge_secret')
 ]
 
 def shannon_entropy(data: str) -> float:

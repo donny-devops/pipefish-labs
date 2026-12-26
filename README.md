@@ -156,7 +156,9 @@ global npm install is not required.
 
 Cloudflare **Workers Builds** is connected to this repository and deploys on
 every push to `main`. It runs the build command declared in `wrangler.jsonc`,
-so no build step needs configuring in the dashboard and no secrets are needed.
+so no build step needs configuring in the dashboard and no build secrets are
+needed. The Worker does need one runtime secret, `WEBHOOK_SECRET`; see
+[Runtime secrets](#runtime-secrets).
 
 To deploy by hand instead:
 
@@ -173,6 +175,50 @@ Set both secrets below only if you want GitHub Actions to own the deploy:
 | --- | --- |
 | `CLOUDFLARE_API_TOKEN` | Token using the **Edit Cloudflare Workers** template, scoped to the `pipefishlabs.io` zone |
 | `CLOUDFLARE_ACCOUNT_ID` | Account ID from the Cloudflare dashboard sidebar |
+
+### Runtime secrets
+
+`POST /api/v1/webhooks/:agent_key` only accepts HMAC-signed requests, and it
+fails closed:
+
+| Condition | Response |
+| --- | --- |
+| `WEBHOOK_SECRET` is unset or blank | `503 {"error": "Webhook receiver unavailable"}`, plus a `webhook.secret_unconfigured` warning in the Worker logs |
+| No `X-PipeFish-Signature` (or `X-Signature`) header | `401 {"error": "Unauthorized webhook payload"}` |
+| Wrong secret, altered body, malformed header, or timestamp more than 300 s off | `401 {"error": "Unauthorized webhook payload"}` |
+| Valid signature | `202`, and the payload is dispatched to the agent |
+
+There is no default secret. Set it as an encrypted Worker secret, never in
+`wrangler.jsonc` `vars`. Generate a value and keep it in your password manager,
+because webhook senders need the same value:
+
+```bash
+openssl rand -hex 32
+```
+
+Then store it on the Worker. Wrangler prompts for the value:
+
+```bash
+npx wrangler secret put WEBHOOK_SECRET
+```
+
+To rotate without downtime, set `WEBHOOK_SECRET` to `new_secret,old_secret`,
+move every sender to the new secret, then set it to `new_secret` alone.
+
+Senders sign `<unix_seconds>.<raw_body>` with HMAC-SHA256 and send
+`X-PipeFish-Signature: t=<unix_seconds>,v1=<hex_digest>`:
+
+```bash
+body='{"event":"ping"}'; ts=$(date +%s)
+sig=$(printf '%s.%s' "$ts" "$body" | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" | sed 's/^.*= //')
+curl -X POST https://pipefishlabs.io/api/v1/webhooks/receptionist \
+  -H 'Content-Type: application/json' \
+  -H "X-PipeFish-Signature: t=${ts},v1=${sig}" \
+  --data "$body"
+```
+
+From Python, `WebhookVerifier(secret).compute_signature(body_bytes, int(time.time()))`
+in `sdk/webhook_verifier.py` produces the same header.
 
 ### Notes on domains
 

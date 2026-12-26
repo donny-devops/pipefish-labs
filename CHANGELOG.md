@@ -5,6 +5,13 @@ All notable changes to the PipeFish Labs autonomous multi-agent platform and SDK
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+- **Edge webhook receiver fails closed (`POST /api/v1/webhooks/:agent_key`)**: Signature verification is now mandatory; requests without a valid `X-PipeFish-Signature` (or `X-Signature`) get `401` (CWE-306). The hard-coded fallback signing secret is removed; with no `WEBHOOK_SECRET` configured the receiver answers `503` and logs a structured `webhook.secret_unconfigured` warning (CWE-798). Set the secret with `npx wrangler secret put WEBHOOK_SECRET`.
+- **HMAC verification hardening**: Digests are compared with WebCrypto `crypto.subtle.verify`; non-numeric timestamps, which previously skipped the ±300 s replay window check, are rejected as malformed.
+- **SDK playground (`sdk/index.html`)** no longer pre-fills a signing secret, and the secret scanner no longer allowlists the old default value.
+
 ## [2.4.0] — 2026-09-02
 
 ### Added
