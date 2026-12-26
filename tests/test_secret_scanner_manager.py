@@ -111,6 +111,47 @@ class TestSecretScannerManager(unittest.TestCase):
         # Each rotation member is allowlisted on its own: the fixture is excused, its neighbour is not.
         self.assertNotIn(("src/rotation_fixture_first.ts", fixture), flagged)
 
+    def test_worker_secret_typed_list_item_and_spaced_forms_are_detected(self):
+        # Values built at runtime so no secret-shaped literal is committed.
+        hex64_a, hex64_b = "0123456789abcdef" * 4, "fedcba9876543210" * 4
+        hex32 = hex64_a[:32]
+        hashed = hex64_a[:12] + "#" + hex64_a[12:33]
+        snake = "_".join(["prod", "signing", "key", "2026", "alpha"])
+        angled = "abc<def>ghi" + hex64_b[:13]
+        fixture = "whsec_test_secret_9941"
+        findings = self._scan_fixture({
+            "src/typed.ts": f'const WEBHOOK_SECRET: string = "{hex64_a}";\n',
+            "sdk/typed.py": f'WEBHOOK_SECRET: Final[str] = "{hex64_a}"\n',
+            "deploy/compose.yml": (
+                "environment:\n"
+                f"  - TWILIO_AUTH_TOKEN={hex32}\n"
+                f'  - "VAPI_WEBHOOK_SECRET={hex64_b}"\n'
+            ),
+            "config/.env": (
+                f"WEBHOOK_SECRET={fixture}, {hex64_b}\n"
+                f"TWILIO_AUTH_TOKEN={hashed}\n"
+                f"VAPI_WEBHOOK_SECRET={hex32} # rotated\n"
+            ),
+            "src/snake.ts": f'const s = env.WEBHOOK_SECRET || "{snake}";\n',
+            "src/angled.ts": f'const s = env.WEBHOOK_SECRET || "{angled}";\n',
+        })
+        flagged = {(f.file_path, f.snippet) for f in findings if f.rule_id == "worker_secret_literal"}
+        expected = {
+            ("src/typed.ts", hex64_a),
+            ("sdk/typed.py", hex64_a),
+            ("deploy/compose.yml", hex32),
+            ("deploy/compose.yml", hex64_b),
+            ("config/.env", hex64_b),
+            ("config/.env", hashed),
+            ("config/.env", hex32),
+            ("src/snake.ts", snake),
+            ("src/angled.ts", angled),
+        }
+        self.assertEqual(expected - flagged, set())
+        # The fixture in the spaced rotation list stays excused, and the comment is not part of the value.
+        self.assertNotIn(("config/.env", fixture), flagged)
+        self.assertFalse(any("rotated" in snippet for _, snippet in flagged))
+
     def test_worker_secret_names_without_literal_values_are_not_flagged(self):
         findings = self._scan_fixture({
             "src/index.ts": (
@@ -120,10 +161,21 @@ class TestSecretScannerManager(unittest.TestCase):
                 'const vapi = env.VAPI_WEBHOOK_SECRET || env.WEBHOOK_SECRET;\n'
                 'const lower = ["webhook_secret", "twilio_auth_token"];\n'
             ),
+            "src/required.ts": (
+                'const REQUIRED = ["WEBHOOK_SECRET", "TWILIO_AUTH_TOKEN", "TWILIO_ACCOUNT_SID"];\n'
+                'const typed: string = env.WEBHOOK_SECRET ?? "";\n'
+            ),
             "sdk/client.py": (
                 'TOKEN = os.getenv("TWILIO_AUTH_TOKEN", "")\n'
                 'key = os.environ["WEBHOOK_SECRET"].encode()\n'
+                "WEBHOOK_SECRET: str = os.environ['WEBHOOK_SECRET']\n"
             ),
+            # Unquoted right-hand sides in source code are expressions, not literals.
+            "sdk/settings.py": (
+                "webhook_secret = load_secret_from_vault()\n"
+                "twilio_auth_token = settings.twilio_auth_token\n"
+            ),
+            "deploy/compose.yml": "environment:\n  - WEBHOOK_SECRET=${WEBHOOK_SECRET}\n",
             "deploy/workflow.yml": "env:\n  WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}\n",
             "config/.dev.vars.example": (
                 "WEBHOOK_SECRET=${WEBHOOK_SECRET}\n"

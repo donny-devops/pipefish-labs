@@ -24,45 +24,79 @@ from typing import Any, Dict, List, Optional
 # them in the repository is a leaked key, whatever its format.
 _WORKER_SECRET_NAME = r"(?:WEBHOOK_SECRET|TWILIO_AUTH_TOKEN|VAPI_WEBHOOK_SECRET)"
 
+_TYPE_ANNOTATION = r"[A-Za-z_][\w.]*(?:\[[^\]=]*\]|<[^>=]*>)?"
+
 WORKER_SECRET_LITERAL = re.compile(
     # 1. A quoted literal after the name in code or config: `X || "..."`, `X ?? '...'`, `X = "..."`,
-    #    `X: "..."`, `getenv("X", "...")`, `env["X"] = "..."`, `process.env['X'] || '...'`,
-    #    `getenv("X") or "..."`. The value runs to the matching quote, so rotation lists are kept whole.
+    #    `X: "..."`, `X: string = "..."`, `X: Final[str] = "..."`, `getenv("X", "...")`,
+    #    `env["X"] = "..."`, `process.env['X'] || '...'`, `getenv("X") or "..."`. The value runs to
+    #    the matching quote, so rotation lists are kept whole.
     r"(?<![A-Za-z0-9_])" + _WORKER_SECRET_NAME + r"(?![A-Za-z0-9_])"
-    r"['\"`]?[\])]?\s*(?:\|\||\?\?|:=|=|:|,|\bor\b)\s*"
+    r"['\"`]?[\])]?\s*"
+    r"(?::\s*" + _TYPE_ANNOTATION + r"(?:\s*\|\s*" + _TYPE_ANNOTATION + r")*\s*=(?!=)"
+    r"|\|\||\?\?|:=|=(?!=)|:|,|\bor\b)\s*"
     r"(?P<quote>['\"`])(?P<quoted>(?:(?!(?P=quote)).)+)(?P=quote)"
-    # 2. An unquoted value at the start of a dotenv, shell, Dockerfile or YAML line:
-    #    `X=...`, `export X=...`, `ENV X=...`, `X: ...`.
-    r"|^(?:(?:export|set|ENV|ARG)\s+)?" + _WORKER_SECRET_NAME + r"\s*[=:]\s*(?P<bare>[^\s'\"`#;]+)",
+    # 2. An unquoted value at the start of a line: `X=...`, `export X=...`, `ENV X=...`, `X: ...`,
+    #    and YAML list items `- X=...` / `- "X=..."`. Members of a rotation list may be spaced
+    #    (`a, b`); `#` inside a value is kept, `#` after whitespace starts a comment.
+    r"|^(?:-\s+)?['\"]?(?:(?:export|set|ENV|ARG)\s+)?" + _WORKER_SECRET_NAME + r"\s*[=:]\s*"
+    r"(?P<bare>[^\s'\"`;#,][^\s'\"`;,]*(?:\s*,\s*[^\s'\"`;#,][^\s'\"`;,]*)*)",
     re.IGNORECASE,
 )
 
 WORKER_SECRET_MIN_LENGTH = 16
-# Values that name or point at a secret instead of holding one.
-_ENV_VAR_NAME = re.compile(r"^(?:[A-Z]+(?:_[A-Z0-9]+)+|[a-z]+(?:_[a-z0-9]+)+)$")
+# Values that name or point at a secret instead of holding one: the three names themselves, any
+# all-caps environment variable name (lists of required variables), references and templates
+# (`${{ secrets.X }}`, `$X`, `env.X`), whole `<...>` placeholders, and filler such as `xxxx`.
+_SECRET_NAME_VALUE = re.compile(r"^" + _WORKER_SECRET_NAME + r"$", re.IGNORECASE)
+_UPPER_ENV_VAR_NAME = re.compile(r"^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$")
 _SECRET_REFERENCE = re.compile(
-    r"^[$%]|\$\{|\{\{|\$\(|[<>]"
+    r"^[$%]|\$\{|\{\{|\$\(|^<[^<>]+>$"
     r"|^(?:process\.env|import\.meta\.env|os\.environ|env|secrets|vars|inputs)\.\w+$",
     re.IGNORECASE,
 )
 _PLACEHOLDER = re.compile(r"^(?:x+|\*+|\.+)$|your[-_]|change[-_]?me|replace[-_]?me|redacted", re.IGNORECASE)
 
+# Unquoted values are literals only in configuration and shell files. In source code the same shape
+# is an expression (`webhook_secret = load_secret_from_vault()`), so bare values count only here.
+_BARE_VALUE_FILE_NAMES = {".env", ".envrc", ".dev.vars", "dockerfile", "containerfile", "procfile"}
+_BARE_VALUE_FILE_PREFIXES = (".env.", ".dev.vars.", "dockerfile.", "containerfile.")
+_BARE_VALUE_FILE_SUFFIXES = (
+    ".env", ".sh", ".bash", ".zsh", ".ksh", ".yml", ".yaml", ".ini", ".cfg", ".conf", ".properties", ".dockerfile",
+)
 
-def worker_secret_values(match: "re.Match[str]") -> List[str]:
-    """Returns each secret-looking member of a WORKER_SECRET_LITERAL match.
+
+def allows_bare_secret_values(rel_path: str) -> bool:
+    """True for dotenv, shell, Dockerfile, YAML and INI-style files, where `X=value` is a literal."""
+    name = rel_path.rsplit("/", 1)[-1].lower()
+    return (
+        name in _BARE_VALUE_FILE_NAMES
+        or name.startswith(_BARE_VALUE_FILE_PREFIXES)
+        or name.endswith(_BARE_VALUE_FILE_SUFFIXES)
+    )
+
+
+def worker_secret_values(match: "re.Match[str]", rel_path: str) -> List[str]:
+    """Returns each secret-looking member of a WORKER_SECRET_LITERAL match found in `rel_path`.
 
     The Worker splits these secrets on commas for rotation (`new,old`), so a literal can carry
-    several keys and is judged member by member. Any non-whitespace characters count, so digit-free
-    and punctuation-bearing keys are caught; names, references and placeholders are not.
+    several keys and is judged member by member. Any non-whitespace characters count, so digit-free,
+    snake-case and punctuation-bearing keys are caught; names, references and placeholders are not.
     """
-    raw = match.group("quoted") if match.group("quoted") is not None else match.group("bare")
+    if match.group("quoted") is not None:
+        raw = match.group("quoted")
+    elif allows_bare_secret_values(rel_path):
+        raw = match.group("bare")
+    else:
+        return []
     values: List[str] = []
     for member in raw.split(","):
         member = member.strip()
         if (
             len(member) >= WORKER_SECRET_MIN_LENGTH
             and not any(ch.isspace() for ch in member)
-            and not _ENV_VAR_NAME.match(member)
+            and not _SECRET_NAME_VALUE.match(member)
+            and not _UPPER_ENV_VAR_NAME.match(member)
             and not _SECRET_REFERENCE.search(member)
             and not _PLACEHOLDER.search(member)
         ):
@@ -241,7 +275,7 @@ class SecretScannerManager:
                                 for match in rule_info["regex"].finditer(line_str):
                                     extract = rule_info.get("extract")
                                     if extract is not None:
-                                        candidates = extract(match)
+                                        candidates = extract(match, rel_path)
                                     else:
                                         candidates = [match.group(1) if match.groups() else match.group(0)]
                                     for matched_val in candidates:
