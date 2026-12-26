@@ -825,7 +825,9 @@ export default {
       }
 
       const rawBody = await request.text();
-      const sigHeader = request.headers.get("X-PipeFish-Signature") || request.headers.get("X-Signature");
+      // X-PipeFish-Signature is authoritative whenever present, even if empty;
+      // X-Signature is consulted only when the primary header is absent.
+      const sigHeader = request.headers.get("X-PipeFish-Signature") ?? request.headers.get("X-Signature");
       const verification = await verifyHmacSha256(secrets, rawBody, sigHeader);
       if (!verification.valid) {
         logEvent("warn", "webhook.signature_rejected", {

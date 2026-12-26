@@ -125,6 +125,13 @@ describe('POST /api/v1/webhooks/:agent_key requires a signature', () => {
     await assertUnauthorized(webhookRequest('receptionist', PAYLOAD, { 'X-PipeFish-Signature': '' }));
   });
 
+  test('an empty X-PipeFish-Signature is authoritative and does not fall back to X-Signature', async () => {
+    const json = await assertUnauthorized(
+      webhookRequest('receptionist', PAYLOAD, { 'X-PipeFish-Signature': '', 'X-Signature': sign(PAYLOAD) }),
+    );
+    assert.equal(json.details, 'Missing X-PipeFish-Signature header');
+  });
+
   test('rejects an unsigned request before routing, so unknown agents also get 401', async () => {
     await assertUnauthorized(webhookRequest('not-a-real-agent', PAYLOAD));
   });
