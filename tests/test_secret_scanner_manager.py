@@ -199,6 +199,65 @@ class TestSecretScannerManager(unittest.TestCase):
         unquoted_default = self._scan_fixture({"scripts/a.sh": f"export WEBHOOK_SECRET=${{WEBHOOK_SECRET:-{hex64}}}\n"})
         self.assertEqual([f.snippet for f in unquoted_default if f.rule_id == "worker_secret_literal"], [hex64])
 
+    def test_worker_secret_logical_assignment_multi_assignment_and_provisioning_forms_are_detected(self):
+        # Values built at runtime so no secret-shaped literal is committed.
+        hex64, hex32 = "0123456789abcdef" * 4, "fedcba9876543210" * 2
+        hex32b = "a1b2c3d4e5f60718" * 2
+        percent = "%" + "Rk7vQ2mXz9LpW4nB8cTy"
+        findings = self._scan_fixture({
+            "src/logical.ts": (
+                f'env.WEBHOOK_SECRET ??= "{hex64}";\n'
+                f'process.env.TWILIO_AUTH_TOKEN ||= "{hex32}";\n'
+            ),
+            "src/percent.ts": f'const s = env.VAPI_WEBHOOK_SECRET || "{percent}";\n',
+            # Every assignment on the line is judged, not only the last one.
+            "Dockerfile": (
+                f"ENV TWILIO_AUTH_TOKEN={hex32} VAPI_WEBHOOK_SECRET=${{VAPI_WEBHOOK_SECRET}}\n"
+                f"ENV WEBHOOK_SECRET {hex64}\n"
+            ),
+            "scripts/env.sh": f"export TWILIO_AUTH_TOKEN={hex32b} WEBHOOK_SECRET={hex64}\n",
+            "scripts/run.sh": (
+                f"docker run -e TWILIO_AUTH_TOKEN={hex32} pipefish/edge:latest\n"
+                f"docker run --env=VAPI_WEBHOOK_SECRET={hex64} pipefish/edge:latest\n"
+                f"echo {hex32b} | npx wrangler secret put TWILIO_AUTH_TOKEN\n"
+            ),
+            "docs/setup.md": f"printf '%s' '{hex64}' | wrangler secret put WEBHOOK_SECRET\n",
+        })
+        flagged = {(f.file_path, f.snippet) for f in findings if f.rule_id == "worker_secret_literal"}
+        expected = {
+            ("src/logical.ts", hex64),
+            ("src/logical.ts", hex32),
+            ("src/percent.ts", percent),
+            ("Dockerfile", hex32),
+            ("Dockerfile", hex64),
+            ("scripts/env.sh", hex32b),
+            ("scripts/env.sh", hex64),
+            ("scripts/run.sh", hex32),
+            ("scripts/run.sh", hex64),
+            ("scripts/run.sh", hex32b),
+            ("docs/setup.md", hex64),
+        }
+        self.assertEqual(expected - flagged, set())
+
+    def test_worker_secret_references_comments_and_provisioning_from_env_are_not_flagged(self):
+        findings = self._scan_fixture({
+            "scripts/env.sh": (
+                'export WEBHOOK_SECRET="$PIPEFISH_WEBHOOK_SECRET"\n'
+                'export TWILIO_AUTH_TOKEN="%TWILIO_AUTH_TOKEN_VALUE%"\n'
+                'export WEBHOOK_SECRET_FILE="$SECRETS_DIR/webhook.key"\n'
+                "# WEBHOOK_SECRET=see-the-rotation-runbook-first\n"
+                "export NODE_ENV=production  # TWILIO_AUTH_TOKEN=see-the-rotation-runbook\n"
+                'if [ -z "${WEBHOOK_SECRET:-}" ]; then echo "WEBHOOK_SECRET is required"; fi\n'
+            ),
+            "Dockerfile": (
+                "ENV TWILIO_AUTH_TOKEN=${TWILIO_AUTH_TOKEN} VAPI_WEBHOOK_SECRET=${VAPI_WEBHOOK_SECRET}\n"
+                "ENV WEBHOOK_SECRET $WEBHOOK_SECRET_FROM_BUILD_ARG\n"
+            ),
+            "README.md": 'echo "$WEBHOOK_SECRET" | npx wrangler secret put WEBHOOK_SECRET\n',
+        })
+        flagged = [(f.file_path, f.snippet) for f in findings if f.rule_id == "worker_secret_literal"]
+        self.assertEqual(flagged, [])
+
     def test_worker_secret_references_prose_and_error_messages_are_not_flagged(self):
         findings = self._scan_fixture({
             "scripts/env.sh": (

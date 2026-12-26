@@ -30,7 +30,8 @@ _TYPE_ANNOTATION = r"[A-Za-z_][\w.]*(?:\[[^\]=]*\]|<[^>=]*>)?"
 # Quoted literals and shell defaults, matched against the whole file so that a fallback split across
 # lines (`X ||` then `"..."` on the next line, a multi-line `getenv(` call) is still one match.
 WORKER_SECRET_QUOTED = re.compile(
-    # A quoted literal after the name: `X || "..."`, `X ?? '...'`, `X = "..."`, `X: "..."`,
+    # A quoted literal after the name: `X || "..."`, `X ?? '...'`, `X ??= "..."`, `X ||= "..."`,
+    # `X = "..."`, `X: "..."`,
     # `X: string = "..."`, `X: Final[str] = "..."`, `getenv("X", "...")`, `env["X"] = "..."`,
     # `process.env['X'] || '...'`, `getenv("X") or "..."`, including `b"..."`, `r'...'` and
     # String.raw`...` literals. Escaped quotes stay inside the value, and the value runs to the
@@ -38,36 +39,54 @@ WORKER_SECRET_QUOTED = re.compile(
     r"(?<![A-Za-z0-9_])" + _WORKER_SECRET_NAME + r"(?![A-Za-z0-9_])"
     r"['\"`]?[\])]?\s*"
     r"(?P<op>:\s*" + _TYPE_ANNOTATION + r"(?:\s*\|\s*" + _TYPE_ANNOTATION + r")*\s*=(?!=)"
-    r"|\|\||\?\?|:=|=(?!=)|:|,|\bor\b)\s*"
+    r"|\|\|=?|\?\?=?|:=|=(?!=)|:|,|\bor\b)\s*"
     r"(?:String\.raw|(?<![A-Za-z0-9_])(?:rb?|br?|u))?"
     r"(?P<quote>['\"`])(?P<quoted>(?:\\.|(?!(?P=quote))[^\\\n])+)(?P=quote)"
     # A shell parameter default anywhere: `${X:-...}`, `${X-...}`, `${X:=...}`, `${X=...}`.
     # `${X:?message}` is an error message, not a value, and is not matched.
-    r"|\$\{" + _WORKER_SECRET_NAME + r":?[-=](?P<shell_default>[^}\n]+)\}",
+    r"|\$\{" + _WORKER_SECRET_NAME + r":?[-=](?P<shell_default>[^}\n]+)\}"
+    # A value piped into provisioning: `echo <v> | npx wrangler secret put X`,
+    # `printf '%s' '<v>' | wrangler secret put X`.
+    r"|\b(?:echo|printf)[ \t]+(?:-[neE]+[ \t]+)?(?:(?P<fmt_quote>['\"])%s(?:\\n)?(?P=fmt_quote)[ \t]+)?"
+    r"(?P<piped_quote>['\"]?)(?P<piped>[^\s'\"|]+)(?P=piped_quote)[ \t]*\|[ \t]*"
+    r"(?:(?:npx|bunx|pnpm[ \t]+dlx|yarn)[ \t]+)?wrangler[ \t]+secret[ \t]+put[ \t]+" + _WORKER_SECRET_NAME + r"\b",
     re.IGNORECASE,
 )
 
-# Unquoted values, matched line by line: `X=...`, `export X=...`, `ENV X=...`, `X: ...`, YAML list
-# items `- X=...` / `- "X=..."`, and the same after other assignments on the line
-# (`ENV NODE_ENV=production X=...`, `NODE_ENV=production X=... node server.js`). Members of a
-# rotation list may be spaced (`a, b`); `#` inside a value is kept, `#` after whitespace starts a
-# comment. Only judged in configuration and shell files (see allows_bare_secret_values).
+# Unquoted values, matched line by line: every `X=...` or `X: ...` on the line, wherever it starts after
+# whitespace, a quote or `=`. That covers `export X=...`, `ENV A=1 X=... Y=...` (each assignment is judged),
+# YAML items `- X=...` / `- "X=..."`, quoted keys `"X": ...`, command arguments `docker run -e X=...` /
+# `--env=X=...`, and prefixes such as `X=... node server.js`; plus the Dockerfile form `ENV X value`.
+# Members of a rotation list may be spaced (`a, b`); `#` inside a value is kept. Comment lines and
+# trailing ` # ...` comments are removed first (see config_line_for_bare_values). Only judged in
+# configuration and shell files (see allows_bare_secret_values).
+_BARE_TOKEN = r"[^\s'\"`;#,][^\s'\"`;,]*"
 WORKER_SECRET_BARE = re.compile(
-    r"^(?:-\s+)?['\"]?(?:(?:export|set|ENV|ARG)\s+)?"
-    r"(?:[A-Za-z_]\w*=(?:\"[^\"]*\"|'[^']*'|[^\s'\"]*)\s+)*"
-    + _WORKER_SECRET_NAME + r"\s*[=:]\s*"
-    r"(?P<bare>[^\s'\"`;#,][^\s'\"`;,]*(?:\s*,\s*[^\s'\"`;#,][^\s'\"`;,]*)*)",
+    r"(?<![^\s'\"=])" + _WORKER_SECRET_NAME + r"(?![A-Za-z0-9_])['\"]?\s*[=:]\s*"
+    r"(?P<bare>" + _BARE_TOKEN + r"(?:\s*,\s*" + _BARE_TOKEN + r")*)"
+    r"|^ENV\s+" + _WORKER_SECRET_NAME + r"\s+(?P<env_value>[^\s='\"]\S*)\s*$",
     re.IGNORECASE,
 )
+_CONFIG_COMMENT_LINE = ("#", "//", ";")
+_TRAILING_COMMENT = re.compile(r"\s#.*$")
+
+
+def config_line_for_bare_values(line: str) -> str:
+    """Drops comment lines and trailing ` # ...` comments before unquoted values are matched."""
+    if line.startswith(_CONFIG_COMMENT_LINE):
+        return ""
+    return _TRAILING_COMMENT.sub("", line)
+
 
 WORKER_SECRET_MIN_LENGTH = 16
 # Values that name or point at a secret instead of holding one: the three names themselves, any
 # all-caps environment variable name (lists of required variables), references and templates
-# (`${{ secrets.X }}`, `$X`, `env.X`), whole `<...>` placeholders, and filler such as `xxxx`.
+# (`${{ secrets.X }}`, `$X`, `%X%`, `env.X`), whole `<...>` placeholders, and filler such as `xxxx`.
+# A value that merely starts with `%` or a digit after `$` (`%Rk7...`, `$2b$...`) is a literal.
 _SECRET_NAME_VALUE = re.compile(r"^" + _WORKER_SECRET_NAME + r"$", re.IGNORECASE)
 _UPPER_ENV_VAR_NAME = re.compile(r"^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$")
 _SECRET_REFERENCE = re.compile(
-    r"^[$%]|\$\{|\{\{|\$\(|^<[^<>]+>$"
+    r"^\$[A-Za-z_]|^%[A-Za-z_]\w*%|\$\{|\{\{|\$\(|^<[^<>]+>$"
     r"|^(?:process\.env|import\.meta\.env|os\.environ|env|secrets|vars|inputs)\.\w+$",
     re.IGNORECASE,
 )
@@ -113,8 +132,10 @@ def worker_secret_values(match: "re.Match[str]", rel_path: str) -> List[str]:
         allow_whitespace = op not in (":", ",") or (op == ":" and allows_bare_secret_values(rel_path))
     elif groups.get("shell_default") is not None:
         raw = groups["shell_default"]
-    elif groups.get("bare") is not None and allows_bare_secret_values(rel_path):
-        raw = groups["bare"]
+    elif groups.get("piped") is not None:
+        raw = groups["piped"]
+    elif allows_bare_secret_values(rel_path) and (groups.get("bare") or groups.get("env_value")):
+        raw = groups.get("bare") or groups["env_value"]
     else:
         return []
     shell_default = _SHELL_DEFAULT.match(raw.strip())
@@ -138,7 +159,7 @@ def worker_secret_values(match: "re.Match[str]", rel_path: str) -> List[str]:
 def _match_value_start(match: "re.Match[str]") -> int:
     """Offset of the value a match reports, so a multi-line match is reported on the value's line."""
     groups = match.groupdict()
-    for name in ("quoted", "shell_default", "bare"):
+    for name in ("quoted", "shell_default", "piped", "bare", "env_value"):
         if groups.get(name) is not None:
             return match.start(name)
     return match.start(1) if match.re.groups else match.start()
@@ -166,6 +187,7 @@ PATTERNS: Dict[str, Dict[str, Any]] = {
         # Quoted values and shell defaults are matched across the whole file (multi-line fallbacks);
         # unquoted values line by line. Two passes, so an unquoted match cannot consume a quoted one.
         "regex": WORKER_SECRET_BARE,
+        "line_filter": config_line_for_bare_values,
         "file_regex": WORKER_SECRET_QUOTED,
         "extract": worker_secret_values,
         "severity": "CRITICAL",
@@ -320,8 +342,11 @@ class SecretScannerManager:
             line_starts = [0] + [m.end() for m in re.finditer("\n", text)]
             for match in file_regex.finditer(text):
                 yield bisect.bisect_right(line_starts, _match_value_start(match)), match
+        line_filter = rule_info.get("line_filter")
         for line_idx, line in enumerate(text.split("\n"), start=1):
             line_str = line.strip()
+            if line_filter is not None:
+                line_str = line_filter(line_str)
             if line_str:
                 # Every match counts: an allowlisted fixture earlier on the line must not hide a
                 # real secret that follows it.
