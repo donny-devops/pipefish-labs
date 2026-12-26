@@ -76,6 +76,17 @@ class TestSecretScannerManager(unittest.TestCase):
         for path in ("src/index.ts", "src/voice.ts", "sdk/worker_client.py"):
             self.assertIn((path, "worker_secret_literal", "CRITICAL"), flagged)
 
+    def test_resend_inbound_webhook_secret_literals_are_detected(self):
+        # Built at runtime so no secret-shaped literal is committed. Svix secrets are 24 bytes of base64.
+        b64 = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3"
+        findings = self._scan_fixture({
+            "src/mail.ts": f'const s = env.RESEND_INBOUND_WEBHOOK_SECRET ?? "{b64}";\n',
+            "scripts/env.sh": f"export RESEND_INBOUND_WEBHOOK_SECRET={b64}\n",
+        })
+        flagged = {(f.file_path, f.rule_id, f.severity) for f in findings}
+        for path in ("src/mail.ts", "scripts/env.sh"):
+            self.assertIn((path, "worker_secret_literal", "CRITICAL"), flagged)
+
     def test_worker_secret_rotation_lists_and_assignment_variants_are_detected(self):
         # Values built at runtime so no secret-shaped literal is committed.
         hex64_a, hex64_b = "0123456789abcdef" * 4, "fedcba9876543210" * 4

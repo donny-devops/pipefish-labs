@@ -264,11 +264,53 @@ server URL; it also accepts `new,old` during rotation.
 
 `npm run verify:edge` (and `scripts/verify_live_edge.py`) signs its voice
 requests when `TWILIO_AUTH_TOKEN` and `VAPI_WEBHOOK_SECRET` are exported in
-your shell. Without them it checks that the live routes reject unsigned calls.
+your shell, and its mailhook request when `RESEND_INBOUND_WEBHOOK_SECRET` is.
+Without them it checks that the live routes reject unsigned calls.
 
-`RESEND_API_KEY` is optional: it sends the lead confirmation email from
-`POST /api/v1/leads`. While it is unset the email is skipped and reported as
-simulated.
+#### Inbound mailhook
+
+`POST /api/v1/mailhooks/inbound` accepts Resend `email.received` webhooks only.
+Resend signs every delivery with Svix, and the route fails closed the same way
+as the webhooks above:
+
+| Condition | Response |
+| --- | --- |
+| `RESEND_INBOUND_WEBHOOK_SECRET` is unset, blank or not a `whsec_` value | `503 {"error": "Webhook receiver unavailable"}`, plus `webhook.secret_unconfigured` (and `webhook.secret_malformed` for a value that is not base64) in the Worker logs |
+| No `svix-id`, `svix-timestamp` or `svix-signature` header | `401 {"error": "Unauthorized webhook payload"}` |
+| Wrong secret, altered body, id or timestamp, or timestamp more than 300 s off | `401 {"error": "Unauthorized webhook payload"}` |
+| Valid signature, `email.received` event | `200 {"status": "ROUTED", ...}`, routed to an agent by subject |
+| Valid signature, any other Resend event type | `200 {"status": "IGNORED"}`, so Resend does not retry it |
+| Valid signature, body that is not a Resend event | `400 {"error": "Invalid mailhook payload"}` |
+
+The signature is the base64 HMAC-SHA256 of `<svix-id>.<svix-timestamp>.<raw body>`,
+keyed with the base64-decoded part of the `whsec_` secret, and is compared in
+constant time. The unbranded Standard Webhooks names (`webhook-id`,
+`webhook-timestamp`, `webhook-signature`) are accepted too.
+
+1. In the Resend dashboard, add a webhook for
+   `https://pipefishlabs.io/api/v1/mailhooks/inbound` with the `email.received`
+   event.
+2. Copy the webhook's signing secret (it starts with `whsec_`) and store it on
+   the Worker. Wrangler prompts for the value:
+
+   ```bash
+   npx wrangler secret put RESEND_INBOUND_WEBHOOK_SECRET
+   ```
+
+Set the secret before the Worker version with this check is deployed: until it
+is set the route answers `503`, and Resend retries the deliveries it could not
+hand over. When you rotate the signing secret in Resend, set
+`RESEND_INBOUND_WEBHOOK_SECRET=new_secret,old_secret`, then drop the old value
+once no deliveries signed with it remain, retries included.
+
+Resend webhooks carry the envelope and subject but not the message body, so
+routing keys on the subject. The LIV envelope's `source.provider_email_id` is
+the Resend `email_id`, which fetches the body from Resend's Received Emails API.
+The 300 s timestamp window bounds replays; `svix-id` is not deduplicated yet.
+
+`RESEND_API_KEY` is a different credential: the optional Resend API key that
+sends the lead confirmation email from `POST /api/v1/leads`. While it is unset
+the email is skipped and reported as simulated.
 
 ### Notes on domains
 

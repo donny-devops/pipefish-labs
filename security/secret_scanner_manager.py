@@ -23,7 +23,7 @@ from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 # Signing secrets the edge Worker reads with `wrangler secret put`. A literal value for any of
 # them in the repository is a leaked key, whatever its format.
-_WORKER_SECRET_NAME = r"(?:WEBHOOK_SECRET|TWILIO_AUTH_TOKEN|VAPI_WEBHOOK_SECRET)"
+_WORKER_SECRET_NAME = r"(?:WEBHOOK_SECRET|TWILIO_AUTH_TOKEN|VAPI_WEBHOOK_SECRET|RESEND_INBOUND_WEBHOOK_SECRET)"
 
 _TYPE_ANNOTATION = r"[A-Za-z_][\w.]*(?:\[[^\]=]*\]|<[^>=]*>)?"
 
@@ -226,7 +226,7 @@ PATTERNS: Dict[str, Dict[str, Any]] = {
         "extract": worker_secret_values,
         "allowlist": is_fixture_value,
         "severity": "CRITICAL",
-        "description": "Worker Signing Secret Literal (WEBHOOK_SECRET / TWILIO_AUTH_TOKEN / VAPI_WEBHOOK_SECRET)"
+        "description": "Worker Signing Secret Literal (WEBHOOK_SECRET / TWILIO_AUTH_TOKEN / VAPI_WEBHOOK_SECRET / RESEND_INBOUND_WEBHOOK_SECRET)"
     },
     "openai_api_key": {
         "regex": re.compile(r'\b(sk-[a-zA-Z0-9]{48})\b'),

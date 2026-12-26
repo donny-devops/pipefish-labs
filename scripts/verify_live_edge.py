@@ -3,15 +3,18 @@ import hashlib
 import hmac
 import json
 import os
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 
 base = 'https://pipefishlabs.io'
 
-# Voice webhooks fail closed. With TWILIO_AUTH_TOKEN / VAPI_WEBHOOK_SECRET exported locally the
-# script signs its requests and expects 200; without them it expects the unsigned request to be
-# rejected (401, or 503 while the Worker secret is unset).
+# Voice webhooks and the mailhook fail closed. With TWILIO_AUTH_TOKEN / VAPI_WEBHOOK_SECRET /
+# RESEND_INBOUND_WEBHOOK_SECRET exported locally the script signs its requests and expects 200;
+# without them it expects the unsigned request to be rejected (401, or 503 while the Worker secret
+# is unset).
 
 
 def first_secret(raw):
@@ -23,6 +26,13 @@ def twilio_signature(auth_token, url, params):
     data = url + ''.join(f'{key}{params[key]}' for key in sorted(params))
     digest = hmac.new(auth_token.encode('utf-8'), data.encode('utf-8'), hashlib.sha1).digest()
     return base64.b64encode(digest).decode('ascii')
+
+
+def svix_signature(secret, msg_id, timestamp, body):
+    """Svix signature (Resend webhooks): base64 HMAC-SHA256(base64-decoded whsec_ secret, "<id>.<ts>.<body>")."""
+    key = base64.b64decode(secret.removeprefix('whsec_'))
+    digest = hmac.new(key, f'{msg_id}.{timestamp}.'.encode('utf-8') + body, hashlib.sha256).digest()
+    return 'v1,' + base64.b64encode(digest).decode('ascii')
 
 
 def expect_fail_closed(label, req):
@@ -141,7 +151,44 @@ def test_endpoints():
     assert chaos_inject.get("mesh_status") == "SELF_HEALED"
     print(f"[PASS] 9. POST /api/v1/chaos/inject           -> HTTP {res.getcode()} (Fault: {chaos_inject['fault_type']}, Failover: {chaos_inject['ebpf_reroute']['failover_latency_ms']}ms, Status: {chaos_inject['mesh_status']})")
 
-    print("\nALL 9 LIVE PRODUCTION EDGE ENDPOINTS VERIFIED SUCCESSFULLY!")
+    # 10. Resend Inbound Mailhook (Svix signature)
+    now_iso = time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime())
+    mail_data = json.dumps({
+        'type': 'email.received',
+        'created_at': now_iso,
+        'data': {
+            'email_id': str(uuid.uuid4()),
+            'created_at': now_iso,
+            'from': 'Edge Verifier <verifier@pipefishlabs.io>',
+            'to': ['support-inbound@pipefishlabs.io'],
+            'bcc': [],
+            'cc': [],
+            'received_for': ['support-inbound@pipefishlabs.io'],
+            'message_id': f'<{uuid.uuid4()}@pipefishlabs.io>',
+            'subject': 'Edge verification: pricing question',
+            'attachments': [],
+        },
+    }).encode('utf-8')
+    resend_secret = first_secret(os.environ.get('RESEND_INBOUND_WEBHOOK_SECRET'))
+    mail_headers = {'Content-Type': 'application/json', 'User-Agent': 'PipeFishVerifier/1.0'}
+    if resend_secret:
+        msg_id = f'msg_{uuid.uuid4().hex}'
+        timestamp = int(time.time())
+        mail_headers['svix-id'] = msg_id
+        mail_headers['svix-timestamp'] = str(timestamp)
+        mail_headers['svix-signature'] = svix_signature(resend_secret, msg_id, timestamp, mail_data)
+    req = urllib.request.Request(f'{base}/api/v1/mailhooks/inbound', data=mail_data, headers=mail_headers)
+    if resend_secret:
+        res = urllib.request.urlopen(req, timeout=10)
+        mail_resp = json.loads(res.read().decode('utf-8'))
+        assert res.getcode() == 200, f"Expected 200, got {res.getcode()}"
+        assert mail_resp.get("status") == "ROUTED", f"Expected ROUTED, got {mail_resp.get('status')}"
+        print(f"[PASS] 10. POST /api/v1/mailhooks/inbound     -> HTTP {res.getcode()} (signed; Status: {mail_resp['status']}, Agent: {mail_resp['liv_envelope']['target_agent']})")
+    else:
+        code, outcome = expect_fail_closed('10.', req)
+        print(f"[PASS] 10. POST /api/v1/mailhooks/inbound     -> HTTP {code} (fail-closed: {outcome}; export RESEND_INBOUND_WEBHOOK_SECRET to test the signed path)")
+
+    print("\nALL 10 LIVE PRODUCTION EDGE ENDPOINTS VERIFIED SUCCESSFULLY!")
 
 if __name__ == '__main__':
     test_endpoints()
