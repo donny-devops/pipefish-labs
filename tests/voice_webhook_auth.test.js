@@ -253,6 +253,20 @@ describe('Twilio voice webhook: accepts genuine Twilio requests', () => {
     await assertTwiml(twilioRequest(formBody(FORM_PARAMS), { 'X-Twilio-Signature': TWILIO_VECTORS.numericLegacyQuery }, url));
   });
 
+  test('a signed bodySHA256 body is parsed as JSON whatever the unsigned Content-Type says', async () => {
+    // Content-Type is not signed. Relabelling a captured JSON callback as form-encoded must not swap
+    // its signed CallSid/CallStatus for defaults and re-route the call to another agent.
+    const body = '{"CallSid":"CA0123456789MISSED","CallStatus":"no-answer","From":"+14158675309"}';
+    const hash = crypto.createHash('sha256').update(body).digest('hex');
+    const url = `${TWILIO_URL}?bodySHA256=${hash}`;
+    const signature = twilioSign(url, {});
+    for (const contentType of ['application/json', 'application/x-www-form-urlencoded', 'text/plain']) {
+      const res = await assertTwiml(twilioRequest(body, { 'X-Twilio-Signature': signature }, url, contentType));
+      assert.equal(res.headers.get('X-PipeFish-Agent'), 'missedcalltextback', contentType);
+      assert.equal(res.headers.get('X-PipeFish-CallSid'), 'CA0123456789MISSED', contentType);
+    }
+  });
+
   test('JSON body starting with a UTF-8 BOM is hashed as received (twilio-node vector)', async () => {
     // request.text() drops the BOM, so hashing a decoded copy would never match the signed bodySHA256.
     const body = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(JSON_BODY)]);

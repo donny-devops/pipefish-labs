@@ -980,7 +980,10 @@ export default {
         let callStatus = "completed";
         let callSid = `CA${crypto.randomUUID().replace(/-/g, "").slice(0, 32)}`;
 
-        if (contentType.toLowerCase().includes("application/x-www-form-urlencoded")) {
+        // Parse the way the body was signed, not the way the unsigned Content-Type labels it: a signed
+        // bodySHA256 means a JSON body; without one, verification only passes form-encoded or empty bodies.
+        const signedAsJson = url.searchParams.get("bodySHA256") !== null;
+        if (!signedAsJson) {
           const form = new URLSearchParams(rawBody);
           from = form.get("From") || from;
           to = form.get("To") || to;
