@@ -266,6 +266,45 @@ class TestSecretScannerManager(unittest.TestCase):
         })
         self.assertEqual([f.snippet for f in clean if f.rule_id == "worker_secret_literal"], [])
 
+    def test_worker_secret_rules_only_exempt_values_built_as_fixtures(self):
+        # A fixture marker counts only at the start of a value (after an optional `whsec_`). Inside a
+        # value it is just part of a credential, so these must be flagged like their `live_` twins.
+        # Values built at runtime so no secret-shaped literal is committed.
+        tail = "q8W4y9Z2m5X7p3N6"
+        real = {
+            "prod_test": "prod_test_" + tail,
+            "example": "acmeexample" + tail.upper(),
+            "whsec": "whsec_" + "prod_test_" + tail,
+            "mock": "live_mock_" + tail,
+        }
+        findings = self._scan_fixture({
+            "src/fallbacks.ts": (
+                f'const a = env.TWILIO_AUTH_TOKEN || "{real["prod_test"]}";\n'
+                f'const b = env.WEBHOOK_SECRET || "{real["example"]}";\n'
+                f'const c = signer || "{real["whsec"]}";\n'
+            ),
+            "scripts/env.sh": f"export VAPI_WEBHOOK_SECRET={real['mock']}\n",
+        })
+        flagged = {(f.rule_id, f.snippet) for f in findings}
+        expected = {
+            ("worker_secret_literal", real["prod_test"]),
+            ("worker_secret_literal", real["example"]),
+            ("webhook_signing_secret_literal", real["whsec"]),
+            ("worker_secret_literal", real["mock"]),
+        }
+        self.assertEqual(expected - flagged, set())
+
+        fixtures = self._scan_fixture({
+            "src/fixtures.ts": (
+                f'const a = env.TWILIO_AUTH_TOKEN || "test_twilio_token_{tail}";\n'
+                f'const b = env.WEBHOOK_SECRET || "Mock_webhook_secret_{tail}";\n'
+                f'const c = signer || "whsec_test_secret_{tail}";\n'
+                f'const d = signer || "whsec_sample_secret_{tail}";\n'
+            ),
+        })
+        self.assertEqual(
+            [f.snippet for f in fixtures if f.rule_id in ("worker_secret_literal", "webhook_signing_secret_literal")], [])
+
     def test_json_report_never_reveals_most_of_a_secret(self):
         short = "Zq7Lm2Xv9Rt4Kp8W" + "a1b2c3d4e5f6a7b"  # 31 characters
         long_ = "fedcba9876543210" * 2  # 32 characters

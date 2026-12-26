@@ -186,6 +186,18 @@ def _match_value_start(match: "re.Match[str]") -> int:
     return match.start(1) if match.re.groups else match.start()
 
 
+# The rules for this repository's own signing secrets exempt a value only when it is built as a fixture:
+# it starts with a fixture marker such as `test_` or `mock_`, after an optional `whsec_`. The shared
+# MOCK_ALLOWLIST_PATTERNS match anywhere in a value, so `prod_test_q8W4...`, `live_mock_...` or
+# `whsec_prod_test_...` would pass as fixtures while the same value with `live_` is CRITICAL.
+_FIXTURE_VALUE = re.compile(r"^(?:whsec_)?(?:mock|test|demo|dummy|sample|example|placeholder)_", re.IGNORECASE)
+
+
+def is_fixture_value(value: str) -> bool:
+    """Whether a matched signing-secret value is an identifiable fixture."""
+    return _FIXTURE_VALUE.match(value) is not None
+
+
 PATTERNS: Dict[str, Dict[str, Any]] = {
     "pipefish_api_key": {
         "regex": re.compile(r'(?i)(?:pipefish|pfl)[-_]?(?:api)?[-_]?(?:key|token|secret)[\s:=\'"]+([a-zA-Z0-9_\-]{24,})'),
@@ -201,6 +213,7 @@ PATTERNS: Dict[str, Dict[str, Any]] = {
         # A bare whsec_ value in any syntax: `x || "whsec_..."`, `value="whsec_..."`, `'whsec_...'`.
         # The keyed rule above only fires when a separator follows the name, so it misses these forms.
         "regex": re.compile(r'(?<![A-Za-z0-9_])(whsec_[A-Za-z0-9_\-]{16,})'),
+        "allowlist": is_fixture_value,
         "severity": "CRITICAL",
         "description": "Webhook Signing Secret Literal (whsec_)"
     },
@@ -211,6 +224,7 @@ PATTERNS: Dict[str, Dict[str, Any]] = {
         "line_filter": config_line_for_bare_values,
         "file_regex": WORKER_SECRET_QUOTED,
         "extract": worker_secret_values,
+        "allowlist": is_fixture_value,
         "severity": "CRITICAL",
         "description": "Worker Signing Secret Literal (WEBHOOK_SECRET / TWILIO_AUTH_TOKEN / VAPI_WEBHOOK_SECRET)"
     },
@@ -393,6 +407,7 @@ class SecretScannerManager:
         file_findings: List[SecretScanFinding] = []
         for rule_id, rule_info in PATTERNS.items():
             extract = rule_info.get("extract")
+            allowlisted = rule_info.get("allowlist", is_allowlisted)
             seen: Set[Tuple[int, str]] = set()
             for line_idx, match in self._rule_matches(rule_info, text):
                 if extract is not None:
@@ -402,7 +417,7 @@ class SecretScannerManager:
                 for matched_val in candidates:
                     # Judge each matched value on its own: a fixture elsewhere on the line, in the
                     # same rotation list, or a "test" in the file path must not excuse a real secret.
-                    if is_allowlisted(matched_val) or (line_idx, matched_val) in seen:
+                    if allowlisted(matched_val) or (line_idx, matched_val) in seen:
                         continue
                     seen.add((line_idx, matched_val))
                     file_findings.append(
