@@ -26,10 +26,15 @@ function twilioSignature(authToken, url, params) {
   return crypto.createHmac('sha1', authToken).update(Buffer.from(data, 'utf-8')).digest('base64');
 }
 
-/** Svix signature (Resend webhooks): base64 HMAC-SHA256(base64-decoded whsec_ secret, "<id>.<ts>.<body>"). */
+/**
+ * Svix signature (Resend webhooks): base64 HMAC-SHA256(base64-decoded whsec_ secret, "<id>.<ts>.<body>").
+ * Signs bytes, as the Worker verifies request.arrayBuffer(): a Buffer body is used as-is, a string as UTF-8.
+ */
 function svixSignature(secret, id, timestamp, body) {
   const key = Buffer.from(secret.replace(/^whsec_/, ''), 'base64');
-  return `v1,${crypto.createHmac('sha256', key).update(`${id}.${timestamp}.${body}`, 'utf8').digest('base64')}`;
+  const bodyBytes = Buffer.isBuffer(body) ? body : Buffer.from(body, 'utf8');
+  const signedContent = Buffer.concat([Buffer.from(`${id}.${timestamp}.`, 'utf8'), bodyBytes]);
+  return `v1,${crypto.createHmac('sha256', key).update(signedContent).digest('base64')}`;
 }
 
 async function expectFailClosed(label, res) {
