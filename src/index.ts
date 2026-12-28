@@ -8,10 +8,13 @@
  * - Autonomous Multi-Agent DAG Execution Graph Dispatcher (26 Nodes)
  * - Cron Trigger Scheduled Task Handler for periodic log triage & compliance auditing
  * - High-speed edge status & security telemetry endpoints
+ * - Validated, rate-limited lead intake persisted to D1 (src/leads.ts)
  * - Static asset fallback for edge delivery
  */
 
-export interface Env {
+import { handleLeadIntake, purgeExpiredLeads, type LeadEnv } from "./leads.ts";
+
+export interface Env extends LeadEnv {
   ASSETS: Fetcher;
   ENVIRONMENT?: string;
   WEBHOOK_SECRET?: string;
@@ -561,26 +564,6 @@ function jsonResponse(data: unknown, status = 200, customHeaders: Record<string,
   });
 }
 
-// Public plan names for lead emails. Keys match assets/pfl-booking.js; anything
-// else is dropped, so request input never reaches the email HTML.
-const LEAD_PLAN_NAMES: Record<string, string> = {
-  capture: "Capture",
-  "capture-recover": "Capture + Recover",
-  operations: "Operations",
-  custom: "Custom",
-};
-const LEGACY_LEAD_PLANS: Record<string, string> = {
-  starter: "capture",
-  growth: "capture-recover",
-  enterprise: "custom",
-};
-
-function normalizeLeadPlan(raw: unknown): string | null {
-  const key = String(raw ?? "").trim().toLowerCase();
-  const mapped = LEGACY_LEAD_PLANS[key] ?? key;
-  return Object.prototype.hasOwnProperty.call(LEAD_PLAN_NAMES, mapped) ? mapped : null;
-}
-
 const WEBHOOK_SIGNATURE_TOLERANCE_SECONDS = 300;
 const WEBHOOK_MAX_SIGNATURE_CANDIDATES = 4;
 const UNIX_TIMESTAMP_PATTERN = /^\d{1,12}$/;
@@ -970,78 +953,11 @@ export default {
       });
     }
 
-    // 7c. Enterprise Lead & Architecture Audit Intake API (/api/v1/leads)
+    // 7c. Lead intake for the fit-call booking drawer (/api/v1/leads).
+    // Validation, abuse controls and persistence live in src/leads.ts.
     if (url.pathname === "/api/v1/leads" && request.method === "POST") {
-      try {
-        const leadData = await request.json() as Record<string, any>;
-        const planKey = normalizeLeadPlan(leadData.plan ?? leadData.tier);
-        const planName = planKey ? LEAD_PLAN_NAMES[planKey] : null;
-        const leadId = `pfl_lead_${crypto.randomUUID().substring(0, 8)}`;
-        const timestamp = new Date().toISOString();
-
-        const recipientEmail = leadData.work_email || leadData.email || "ciso@enterprise.com";
-        const receiptInput = `${leadId}:${recipientEmail}:${timestamp}`;
-        const encoder = new TextEncoder();
-        const hashBuf = await crypto.subtle.digest("SHA-256", encoder.encode(receiptInput));
-        const hashArray = Array.from(new Uint8Array(hashBuf));
-        const receiptHash = "0x" + hashArray.map(b => b.toString(16).padStart(2, "0")).join("").substring(0, 32).toUpperCase();
-
-        const resendApiKey = (env as any).RESEND_API_KEY;
-        let resendStatus = "SIMULATED_SUCCESS";
-        let resendMessage = "Confirmation email queued for automated dispatch (simulated environment).";
-
-        if (resendApiKey && (leadData.work_email || leadData.email)) {
-          try {
-            const resendRes = await fetch("https://api.resend.com/emails", {
-              method: "POST",
-              headers: {
-                "Authorization": `Bearer ${resendApiKey}`,
-                "Content-Type": "application/json",
-              },
-              body: JSON.stringify({
-                from: "PipeFish Labs <leads@pipefishlabs.io>",
-                to: [recipientEmail],
-                subject: `[Receipt ${receiptHash}] Fit Call Request Received — PipeFish Labs`,
-                html: `
-                  <div style="font-family:sans-serif;background:#06070C;color:#F0F4FF;padding:24px;border-radius:8px;">
-                    <h2 style="color:#00D4FF;">Fit Call Request Received</h2>
-                    <p>Thanks for requesting a free 20-minute fit call${planName ? ` about the <strong>${planName}</strong> plan` : ""}. We'll email you to schedule it.</p>
-                    <p><strong>Cryptographic Receipt Hash:</strong> <code>${receiptHash}</code></p>
-                    <p><strong>Lead ID:</strong> <code>${leadId}</code></p>
-                    <p><a href="https://pipefishlabs.io/book-a-demo-contact/?intent=fit" style="display:inline-block;background:#E040FF;color:#06070C;padding:10px 20px;border-radius:6px;text-decoration:none;font-weight:bold;">Pick a Time &rarr;</a></p>
-                  </div>
-                `
-              })
-            });
-            if (resendRes.ok) {
-              resendStatus = "DELIVERED";
-              resendMessage = `Instant confirmation email dispatched to ${recipientEmail} via Resend.`;
-            } else {
-              resendStatus = "API_RESPONDED_ERROR";
-            }
-          } catch {
-            resendStatus = "FALLBACK_QUEUED";
-          }
-        }
-
-        return jsonResponse({
-          status: "success",
-          lead_id: leadId,
-          receipt_hash: receiptHash,
-          plan: planKey,
-          tier: planKey,
-          timestamp,
-          message: "Fit call request received. We'll email you to schedule it.",
-          calendar_booking_url: "https://pipefishlabs.io/book-a-demo-contact/?intent=fit",
-          resend_dispatch: {
-            status: resendStatus,
-            message: resendMessage,
-            recipient: recipientEmail
-          }
-        });
-      } catch {
-        return jsonResponse({ error: "Invalid JSON lead payload" }, 400);
-      }
+      const result = await handleLeadIntake(request, env, ctx);
+      return jsonResponse(result.body, result.status, result.headers);
     }
 
     // 8. Real-time Security & Compliance Assessment API
@@ -1416,5 +1332,8 @@ export default {
         console.log(`[PipeFish Cron Result]`, JSON.stringify(triageStatus));
       })()
     );
+    // Lead retention: delete rows past LEADS_RETENTION_DAYS (default 90). A failure
+    // rejects the waitUntil promise, so the cron run is reported as failed.
+    ctx.waitUntil(purgeExpiredLeads(env));
   },
 };

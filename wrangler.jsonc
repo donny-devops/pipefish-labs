@@ -30,8 +30,42 @@
   },
 
   "vars": {
-    "ENVIRONMENT": "production"
+    "ENVIRONMENT": "production",
+    // Lead intake notifications (src/leads.ts). Not secrets: RESEND_API_KEY is a
+    // Worker secret, set with `wrangler secret put RESEND_API_KEY`.
+    "LEADS_NOTIFY_TO": "pipefish.labs@gmail.com",
+    "LEADS_NOTIFY_FROM": "PipeFish Labs Leads <leads@pipefishlabs.io>",
+    "LEADS_RETENTION_DAYS": "90"
   },
+
+  // Lead store for POST /api/v1/leads. The API reports success only after the
+  // write succeeds. With no database_id, `wrangler deploy` reuses the database
+  // already bound to this Worker or named below, and creates it if neither
+  // exists. Apply the schema once (and after adding migrations) with:
+  //   npx wrangler d1 migrations apply pipefish-leads --remote
+  "d1_databases": [
+    {
+      "binding": "LEADS_DB",
+      "database_name": "pipefish-leads",
+      "migrations_dir": "db/d1/migrations"
+    }
+  ],
+
+  // Abuse controls for POST /api/v1/leads: per client IP, and per submitted
+  // address (keyed on its SHA-256). namespace_id only needs to be unique
+  // within the account; no resource has to be created.
+  "ratelimits": [
+    {
+      "name": "LEADS_IP_RATE_LIMITER",
+      "namespace_id": "4101",
+      "simple": { "limit": 5, "period": 60 }
+    },
+    {
+      "name": "LEADS_EMAIL_RATE_LIMITER",
+      "namespace_id": "4102",
+      "simple": { "limit": 3, "period": 60 }
+    }
+  ],
 
   "observability": {
     "enabled": true
