@@ -1,7 +1,10 @@
 import tempfile
 import unittest
 from pathlib import Path
-from security.secret_scanner_manager import SecretScanFinding, SecretScannerManager, shannon_entropy, is_allowlisted
+from security.secret_scanner_manager import (
+    SecretScanFinding, SecretScannerManager, fixture_after_prefix, is_aws_documentation_key, is_fixture_value,
+    shannon_entropy,
+)
 
 class TestSecretScannerManager(unittest.TestCase):
     def setUp(self):
@@ -14,11 +17,20 @@ class TestSecretScannerManager(unittest.TestCase):
         random_hex = "4f3a8b2c1d9e0f7a6b5c4d3e"
         self.assertLess(shannon_entropy(single_char), shannon_entropy(random_hex))
 
-    def test_is_allowlisted(self):
-        self.assertTrue(is_allowlisted("mock_api_key_12345"))
-        self.assertTrue(is_allowlisted("test_token_secret_value"))
-        self.assertTrue(is_allowlisted("placeholder_secret"))
-        self.assertFalse(is_allowlisted("unauthorized_production_key_sample"))
+    def test_fixture_checks_only_accept_a_leading_marker(self):
+        self.assertTrue(is_fixture_value("mock_api_key_12345"))
+        self.assertTrue(is_fixture_value("test_token_secret_value"))
+        self.assertTrue(is_fixture_value("placeholder_secret"))
+        self.assertTrue(is_fixture_value("whsec_sample_secret_value"))
+        self.assertFalse(is_fixture_value("unauthorized_production_key_sample"))
+        self.assertFalse(is_fixture_value("prod_test_token_secret_value"))
+        self.assertFalse(is_fixture_value("acmeexampletokenvalue"))
+        github = fixture_after_prefix(r"gh[pousr]_|github_pat_")
+        self.assertTrue(github("ghp_test_" + "a" * 32))
+        self.assertFalse(github("ghp_" + "a" * 8 + "test_" + "a" * 24))
+        self.assertFalse(github("test_" + "a" * 32))
+        self.assertTrue(is_aws_documentation_key("AK" + "IAIOSFODNN7EXAMPLE"))
+        self.assertFalse(is_aws_documentation_key("AK" + "IAEXAMPLEQ7W2R9T4Z"))
 
     def test_repo_scan_is_clean(self):
         findings = self.manager.scan()
@@ -304,6 +316,72 @@ class TestSecretScannerManager(unittest.TestCase):
         })
         self.assertEqual(
             [f.snippet for f in fixtures if f.rule_id in ("worker_secret_literal", "webhook_signing_secret_literal")], [])
+
+    # Credential-shaped values for the vendor and keyword rules, assembled at runtime so that no
+    # secret-shaped literal is committed. `_fill` pads a prefix to an exact length with alphanumerics.
+    _ALNUM = "Q7w2R9t4Z1x8K3m6"
+
+    def _fill(self, head, length, alphabet=None):
+        return (head + (alphabet or self._ALNUM) * 16)[:length]
+
+    def test_marker_inside_a_value_does_not_exempt_it_from_any_rule(self):
+        # The old substring allowlist skipped any value containing `test_`, `mock_`, `example`, ...
+        # anywhere. A real key that happens to contain one must be reported like its twin without it.
+        upper = "Q7W2R9T4Z1X8K3M6"
+        real = {
+            "pipefish_api_key": self._fill("prod" + "_test_", 32),
+            "pipefish_webhook_secret": self._fill("live" + "_mock_", 32),
+            "openai_api_key": "sk" + "-" + self._fill("Qw" + "example", 48),
+            "anthropic_api_key": "sk" + "-ant-" + self._fill("api03-" + "test_", 40),
+            "mistral_api_key": "mk" + "-" + self._fill("Example", 32),
+            "aws_access_key": "AK" + "IA" + self._fill("EXAMPLE", 16, upper),
+            "google_cloud_api_key": "AI" + "za" + self._fill("Sy" + "_demo_", 35),
+            "github_pat": "gh" + "p_" + self._fill("Rk7" + "test_", 36),
+            "slack_token": "xo" + "xb-" + self._fill("1234" + "example", 30),
+            "stripe_api_key": "sk" + "_live_" + self._fill("Example", 24),
+            "lemon_squeezy_secret": self._fill("live" + "_placeholder_", 32),
+        }
+        findings = self._scan_fixture({
+            "src/keys.ts": "".join(
+                f'const {rule} = "{value}";\n' for rule, value in real.items()
+                if rule not in ("pipefish_api_key", "pipefish_webhook_secret", "lemon_squeezy_secret")
+            ),
+            "config/app.yml": (
+                f'pipefish_api_key: "{real["pipefish_api_key"]}"\n'
+                f'webhook_secret: "{real["pipefish_webhook_secret"]}"\n'
+                f'lemonsqueezy_secret: "{real["lemon_squeezy_secret"]}"\n'
+            ),
+        })
+        flagged = {(f.rule_id, f.snippet) for f in findings}
+        self.assertEqual(set(real.items()) - flagged, set())
+
+        # Stripe test-mode keys are live credentials for the account's test mode, not fixtures.
+        test_mode = self._scan_fixture({"src/billing.ts": f'const k = "{"sk" + "_test_" + self._fill("", 24)}";\n'})
+        self.assertEqual([f.rule_id for f in test_mode], ["stripe_api_key"])
+
+    def test_documentation_fixtures_and_marker_prefixed_values_stay_exempt(self):
+        tail = "q8W4y9Z2m5X7p3N6q8W4y9Z2"
+        findings = self._scan_fixture({
+            # AWS's documented example credentials end in EXAMPLE / EXAMPLEKEY.
+            "docs/aws.md": (
+                "aws_access_key_id = " + "AK" + "IAIOSFODNN7" + "EXAMPLE\n"
+                "aws_access_key_id = " + "AK" + "IAI44QH8DHB" + "EXAMPLE\n"
+                "aws_secret_access_key = " + "wJalrXUtnFEMI/K7MDENG/bPxRfiCY" + "EXAMPLEKEY\n"
+            ),
+            # A marker at the start of the value, after the vendor prefix where there is one.
+            "src/fixtures.ts": (
+                f'const a = "{"sk" + "-ant-" + "test_" + tail}";\n'
+                f'const b = "{"AI" + "za" + self._fill("example_" + tail, 35)}";\n'
+                f'const c = "{"gh" + "p_" + "mock_" + tail + tail}";\n'
+                f'const d = "{"github" + "_pat_" + self._fill("dummy_" + tail * 4, 82)}";\n'
+            ),
+            "config/app.yml": (
+                f'pipefish_api_key: "test_{tail}"\n'
+                f'webhook_secret: "demo_{tail}"\n'
+                f'lemonsqueezy_secret: "Mock_{tail}"\n'
+            ),
+        })
+        self.assertEqual([(f.rule_id, f.snippet) for f in findings], [])
 
     def test_json_report_never_reveals_most_of_a_secret(self):
         short = "Zq7Lm2Xv9Rt4Kp8W" + "a1b2c3d4e5f6a7b"  # 31 characters
