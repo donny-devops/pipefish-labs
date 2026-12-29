@@ -1,5 +1,7 @@
+import tempfile
 import unittest
-from security.secret_scanner_manager import SecretScannerManager, shannon_entropy, is_allowlisted
+from pathlib import Path
+from security.secret_scanner_manager import SecretScanFinding, SecretScannerManager, shannon_entropy, is_allowlisted
 
 class TestSecretScannerManager(unittest.TestCase):
     def setUp(self):
@@ -22,6 +24,374 @@ class TestSecretScannerManager(unittest.TestCase):
         findings = self.manager.scan()
         critical_findings = [f for f in findings if f.severity == "CRITICAL"]
         self.assertEqual(len(critical_findings), 0, f"Found unexpected critical secrets: {critical_findings}")
+
+    def _scan_fixture(self, files):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel_path, content in files.items():
+                target = root / rel_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+            return SecretScannerManager(root_dir=tmp).scan()
+
+    def test_retired_default_webhook_secret_is_detected_in_source_forms(self):
+        # The retired default is assembled at runtime so the literal never re-enters the repository.
+        retired = "_".join(["whsec", "pipefish", "labs", "default", "edge", "secret"])
+        findings = self._scan_fixture({
+            "src/index.ts": f'const secret = env.WEBHOOK_SECRET || "{retired}";\n',
+            "sdk/index.html": f'<input type="text" id="webhook-secret-input" value="{retired}">\n',
+        })
+        flagged = {(f.file_path, f.rule_id, f.severity) for f in findings}
+        self.assertIn(("src/index.ts", "webhook_signing_secret_literal", "CRITICAL"), flagged)
+        self.assertIn(("sdk/index.html", "webhook_signing_secret_literal", "CRITICAL"), flagged)
+
+    def test_allowlisted_value_earlier_on_the_line_does_not_hide_a_secret(self):
+        retired = "_".join(["whsec", "pipefish", "labs", "default", "edge", "secret"])
+        findings = self._scan_fixture({
+            "src/index.ts": f'const secrets = ["whsec_test_secret_9941", "{retired}"];\n',
+        })
+        snippets = [(f.rule_id, f.snippet) for f in findings]
+        self.assertIn(("webhook_signing_secret_literal", retired), snippets)
+        self.assertNotIn(("webhook_signing_secret_literal", "whsec_test_secret_9941"), snippets)
+
+    def test_allowlisted_value_does_not_excuse_a_secret_in_a_test_like_path(self):
+        # "attestation" contains "test"; the old line-wide allowlist applied to such paths.
+        retired = "_".join(["whsec", "pipefish", "labs", "default", "edge", "secret"])
+        findings = self._scan_fixture({
+            "src/attestation.ts": f'const pair = ["whsec_test_secret_9941", "{retired}"];\n',
+        })
+        snippets = [(f.file_path, f.snippet) for f in findings]
+        self.assertIn(("src/attestation.ts", retired), snippets)
+
+    def test_worker_secret_literal_fallbacks_are_detected(self):
+        # Built at runtime so no secret-shaped literal is committed. README recommends 64 hex.
+        hex64 = "0123456789abcdef" * 4
+        hex32 = "fedcba9876543210" * 2
+        findings = self._scan_fixture({
+            "src/index.ts": f'const secret = env.WEBHOOK_SECRET || "{hex64}";\n',
+            "src/voice.ts": f"const vapi = env.VAPI_WEBHOOK_SECRET ?? '{hex32}';\n",
+            "sdk/worker_client.py": f'TOKEN = os.getenv("TWILIO_AUTH_TOKEN", "{hex32}")\n',
+        })
+        flagged = {(f.file_path, f.rule_id, f.severity) for f in findings}
+        for path in ("src/index.ts", "src/voice.ts", "sdk/worker_client.py"):
+            self.assertIn((path, "worker_secret_literal", "CRITICAL"), flagged)
+
+    def test_worker_secret_rotation_lists_and_assignment_variants_are_detected(self):
+        # Values built at runtime so no secret-shaped literal is committed.
+        hex64_a, hex64_b = "0123456789abcdef" * 4, "fedcba9876543210" * 4
+        hex32 = hex64_a[:32]
+        digit_free = "QwErTyUiOpAsDfGhJkLzXcVbNmQwErTy"
+        punctuated = "s3cr3t!@#%^&*-+" + "longer=value~x"
+        fixture = "whsec_test_secret_9941"
+        findings = self._scan_fixture({
+            "src/rotation.ts": f'const s = env.WEBHOOK_SECRET || "{hex64_a},{hex64_b}";\n',
+            "src/rotation_fixture_first.ts": f'const s = env.WEBHOOK_SECRET ?? "{fixture}, {hex64_b}";\n',
+            "src/digit_free.ts": f'const s = env.VAPI_WEBHOOK_SECRET ?? "{digit_free}";\n',
+            "src/punctuated.ts": f"const s = env.WEBHOOK_SECRET || '{punctuated}';\n",
+            "src/bracketed.ts": f"const t = process.env['TWILIO_AUTH_TOKEN'] || '{hex32}';\n",
+            "sdk/bracketed.py": f'os.environ["TWILIO_AUTH_TOKEN"] = "{hex32}"\n',
+            "config/.dev.vars": f"TWILIO_AUTH_TOKEN={hex32}\n",
+            "scripts/env.sh": f"export VAPI_WEBHOOK_SECRET={hex64_a}\n",
+            "deploy/workflow.yml": f"env:\n  TWILIO_AUTH_TOKEN: {hex32}\n",
+        })
+        flagged = {(f.file_path, f.snippet) for f in findings if f.rule_id == "worker_secret_literal"}
+        expected = {
+            ("src/rotation.ts", hex64_a),
+            ("src/rotation.ts", hex64_b),
+            ("src/rotation_fixture_first.ts", hex64_b),
+            ("src/digit_free.ts", digit_free),
+            ("src/punctuated.ts", punctuated),
+            ("src/bracketed.ts", hex32),
+            ("sdk/bracketed.py", hex32),
+            ("config/.dev.vars", hex32),
+            ("scripts/env.sh", hex64_a),
+            ("deploy/workflow.yml", hex32),
+        }
+        self.assertEqual(expected - flagged, set())
+        # Each rotation member is allowlisted on its own: the fixture is excused, its neighbour is not.
+        self.assertNotIn(("src/rotation_fixture_first.ts", fixture), flagged)
+
+    def test_worker_secret_typed_list_item_and_spaced_forms_are_detected(self):
+        # Values built at runtime so no secret-shaped literal is committed.
+        hex64_a, hex64_b = "0123456789abcdef" * 4, "fedcba9876543210" * 4
+        hex32 = hex64_a[:32]
+        hashed = hex64_a[:12] + "#" + hex64_a[12:33]
+        snake = "_".join(["prod", "signing", "key", "2026", "alpha"])
+        angled = "abc<def>ghi" + hex64_b[:13]
+        fixture = "whsec_test_secret_9941"
+        findings = self._scan_fixture({
+            "src/typed.ts": f'const WEBHOOK_SECRET: string = "{hex64_a}";\n',
+            "sdk/typed.py": f'WEBHOOK_SECRET: Final[str] = "{hex64_a}"\n',
+            "deploy/compose.yml": (
+                "environment:\n"
+                f"  - TWILIO_AUTH_TOKEN={hex32}\n"
+                f'  - "VAPI_WEBHOOK_SECRET={hex64_b}"\n'
+            ),
+            "config/.env": (
+                f"WEBHOOK_SECRET={fixture}, {hex64_b}\n"
+                f"TWILIO_AUTH_TOKEN={hashed}\n"
+                f"VAPI_WEBHOOK_SECRET={hex32} # rotated\n"
+            ),
+            "src/snake.ts": f'const s = env.WEBHOOK_SECRET || "{snake}";\n',
+            "src/angled.ts": f'const s = env.WEBHOOK_SECRET || "{angled}";\n',
+        })
+        flagged = {(f.file_path, f.snippet) for f in findings if f.rule_id == "worker_secret_literal"}
+        expected = {
+            ("src/typed.ts", hex64_a),
+            ("sdk/typed.py", hex64_a),
+            ("deploy/compose.yml", hex32),
+            ("deploy/compose.yml", hex64_b),
+            ("config/.env", hex64_b),
+            ("config/.env", hashed),
+            ("config/.env", hex32),
+            ("src/snake.ts", snake),
+            ("src/angled.ts", angled),
+        }
+        self.assertEqual(expected - flagged, set())
+        # The fixture in the spaced rotation list stays excused, and the comment is not part of the value.
+        self.assertNotIn(("config/.env", fixture), flagged)
+        self.assertFalse(any("rotated" in snippet for _, snippet in flagged))
+
+    def test_worker_secret_escaped_prefixed_default_and_multiline_forms_are_detected(self):
+        # Values built at runtime so no secret-shaped literal is committed.
+        hex64, hex32 = "0123456789abcdef" * 4, "fedcba9876543210" * 2
+        escaped = 'ab\\"' + hex64
+        passphrase = " ".join(["long-correct", "horse", "battery", "staple", "83!"])
+        findings = self._scan_fixture({
+            "src/escaped.ts": f'const s = env.WEBHOOK_SECRET || "{escaped}";\n',
+            "sdk/prefixed.py": (
+                f'key = os.getenv("WEBHOOK_SECRET", b"{hex64}")\n'
+                f'raw = os.getenv("TWILIO_AUTH_TOKEN") or r"{hex32}"\n'
+            ),
+            "src/raw.ts": f"const s = env.VAPI_WEBHOOK_SECRET ?? String.raw`{hex64}`;\n",
+            "Dockerfile": f"ENV NODE_ENV=production TWILIO_AUTH_TOKEN={hex32}\n",
+            "scripts/env.sh": (
+                f"export NODE_ENV=production WEBHOOK_SECRET={hex64}\n"
+                f'export TWILIO_AUTH_TOKEN="${{TWILIO_AUTH_TOKEN:-{hex32}}}"\n'
+                f': "${{VAPI_WEBHOOK_SECRET:={hex64}}}"\n'
+            ),
+            # The name on the right-hand side must not let an unquoted match swallow the fallback.
+            "sdk/settings.py": f'WEBHOOK_SECRET = settings.WEBHOOK_SECRET or "{hex64}"\n',
+            "src/passphrase.ts": f'const s = env.VAPI_WEBHOOK_SECRET || "{passphrase}";\n',
+            "src/multiline.ts": f"const s = env.WEBHOOK_SECRET ||\n  \"{hex64}\";\n",
+            "sdk/multiline.py": f'TOKEN = os.getenv(\n    "TWILIO_AUTH_TOKEN",\n    "{hex32}",\n)\n',
+        })
+        flagged = {(f.file_path, f.snippet) for f in findings if f.rule_id == "worker_secret_literal"}
+        expected = {
+            ("src/escaped.ts", escaped),
+            ("sdk/prefixed.py", hex64),
+            ("sdk/prefixed.py", hex32),
+            ("src/raw.ts", hex64),
+            ("Dockerfile", hex32),
+            ("scripts/env.sh", hex64),
+            ("scripts/env.sh", hex32),
+            ("sdk/settings.py", hex64),
+            ("src/passphrase.ts", passphrase),
+            ("src/multiline.ts", hex64),
+            ("sdk/multiline.py", hex32),
+        }
+        self.assertEqual(expected - flagged, set())
+        # A multi-line match is reported on the line that holds the value.
+        lines = {f.file_path: f.line_num for f in findings if f.rule_id == "worker_secret_literal"}
+        self.assertEqual(lines["src/multiline.ts"], 2)
+        self.assertEqual(lines["sdk/multiline.py"], 3)
+        # `export ...=${X:-...}` unquoted yields the default once, not once per pass.
+        unquoted_default = self._scan_fixture({"scripts/a.sh": f"export WEBHOOK_SECRET=${{WEBHOOK_SECRET:-{hex64}}}\n"})
+        self.assertEqual([f.snippet for f in unquoted_default if f.rule_id == "worker_secret_literal"], [hex64])
+
+    def test_worker_secret_logical_assignment_multi_assignment_and_provisioning_forms_are_detected(self):
+        # Values built at runtime so no secret-shaped literal is committed.
+        hex64, hex32 = "0123456789abcdef" * 4, "fedcba9876543210" * 2
+        hex32b = "a1b2c3d4e5f60718" * 2
+        percent = "%" + "Rk7vQ2mXz9LpW4nB8cTy"
+        findings = self._scan_fixture({
+            "src/logical.ts": (
+                f'env.WEBHOOK_SECRET ??= "{hex64}";\n'
+                f'process.env.TWILIO_AUTH_TOKEN ||= "{hex32}";\n'
+            ),
+            "src/percent.ts": f'const s = env.VAPI_WEBHOOK_SECRET || "{percent}";\n',
+            # Every assignment on the line is judged, not only the last one.
+            "Dockerfile": (
+                f"ENV TWILIO_AUTH_TOKEN={hex32} VAPI_WEBHOOK_SECRET=${{VAPI_WEBHOOK_SECRET}}\n"
+                f"ENV WEBHOOK_SECRET {hex64}\n"
+            ),
+            "scripts/env.sh": f"export TWILIO_AUTH_TOKEN={hex32b} WEBHOOK_SECRET={hex64}\n",
+            "scripts/run.sh": (
+                f"docker run -e TWILIO_AUTH_TOKEN={hex32} pipefish/edge:latest\n"
+                f"docker run --env=VAPI_WEBHOOK_SECRET={hex64} pipefish/edge:latest\n"
+                f"echo {hex32b} | npx wrangler secret put TWILIO_AUTH_TOKEN\n"
+            ),
+            "docs/setup.md": f"printf '%s' '{hex64}' | wrangler secret put WEBHOOK_SECRET\n",
+        })
+        flagged = {(f.file_path, f.snippet) for f in findings if f.rule_id == "worker_secret_literal"}
+        expected = {
+            ("src/logical.ts", hex64),
+            ("src/logical.ts", hex32),
+            ("src/percent.ts", percent),
+            ("Dockerfile", hex32),
+            ("Dockerfile", hex64),
+            ("scripts/env.sh", hex32b),
+            ("scripts/env.sh", hex64),
+            ("scripts/run.sh", hex32),
+            ("scripts/run.sh", hex64),
+            ("scripts/run.sh", hex32b),
+            ("docs/setup.md", hex64),
+        }
+        self.assertEqual(expected - flagged, set())
+
+    def test_worker_secret_after_a_quoted_hash_is_detected(self):
+        # A `#` inside quotes is part of the value, not the start of a comment.
+        hex64, hex32 = "0123456789abcdef" * 4, "fedcba9876543210" * 2
+        findings = self._scan_fixture({
+            "scripts/env.sh": (
+                f'export LABEL="release #42" TWILIO_AUTH_TOKEN={hex32}\n'
+                f"export LABEL='build #7' WEBHOOK_SECRET={hex64}\n"
+            ),
+            # Without escape handling the `\"` would close the quote and turn ` #1"...` into a comment.
+            "scripts/escaped.sh": f'export LABEL="a \\" #1" VAPI_WEBHOOK_SECRET={hex32}\n',
+            "Dockerfile": f'ENV LABEL="pipefish #edge" WEBHOOK_SECRET={hex64}\n',
+        })
+        flagged = {(f.file_path, f.snippet) for f in findings if f.rule_id == "worker_secret_literal"}
+        expected = {
+            ("scripts/env.sh", hex32),
+            ("scripts/env.sh", hex64),
+            ("scripts/escaped.sh", hex32),
+            ("Dockerfile", hex64),
+        }
+        self.assertEqual(expected - flagged, set())
+
+        # A comment that starts after the closing quote is still a comment.
+        clean = self._scan_fixture({
+            "scripts/env.sh": 'export LABEL="release #42"  # WEBHOOK_SECRET=see-the-rotation-runbook-first\n',
+        })
+        self.assertEqual([f.snippet for f in clean if f.rule_id == "worker_secret_literal"], [])
+
+    def test_worker_secret_rules_only_exempt_values_built_as_fixtures(self):
+        # A fixture marker counts only at the start of a value (after an optional `whsec_`). Inside a
+        # value it is just part of a credential, so these must be flagged like their `live_` twins.
+        # Values built at runtime so no secret-shaped literal is committed.
+        tail = "q8W4y9Z2m5X7p3N6"
+        real = {
+            "prod_test": "prod_test_" + tail,
+            "example": "acmeexample" + tail.upper(),
+            "whsec": "whsec_" + "prod_test_" + tail,
+            "mock": "live_mock_" + tail,
+        }
+        findings = self._scan_fixture({
+            "src/fallbacks.ts": (
+                f'const a = env.TWILIO_AUTH_TOKEN || "{real["prod_test"]}";\n'
+                f'const b = env.WEBHOOK_SECRET || "{real["example"]}";\n'
+                f'const c = signer || "{real["whsec"]}";\n'
+            ),
+            "scripts/env.sh": f"export VAPI_WEBHOOK_SECRET={real['mock']}\n",
+        })
+        flagged = {(f.rule_id, f.snippet) for f in findings}
+        expected = {
+            ("worker_secret_literal", real["prod_test"]),
+            ("worker_secret_literal", real["example"]),
+            ("webhook_signing_secret_literal", real["whsec"]),
+            ("worker_secret_literal", real["mock"]),
+        }
+        self.assertEqual(expected - flagged, set())
+
+        fixtures = self._scan_fixture({
+            "src/fixtures.ts": (
+                f'const a = env.TWILIO_AUTH_TOKEN || "test_twilio_token_{tail}";\n'
+                f'const b = env.WEBHOOK_SECRET || "Mock_webhook_secret_{tail}";\n'
+                f'const c = signer || "whsec_test_secret_{tail}";\n'
+                f'const d = signer || "whsec_sample_secret_{tail}";\n'
+            ),
+        })
+        self.assertEqual(
+            [f.snippet for f in fixtures if f.rule_id in ("worker_secret_literal", "webhook_signing_secret_literal")], [])
+
+    def test_json_report_never_reveals_most_of_a_secret(self):
+        short = "Zq7Lm2Xv9Rt4Kp8W" + "a1b2c3d4e5f6a7b"  # 31 characters
+        long_ = "fedcba9876543210" * 2  # 32 characters
+        for value in ("Zq7Lm2Xv9Rt4Kp8W", short):
+            masked = SecretScanFinding("src/a.ts", 1, "worker_secret_literal", "CRITICAL", "d", value).to_dict()["masked_snippet"]
+            self.assertEqual(masked, "[REDACTED]")
+        masked = SecretScanFinding("src/a.ts", 1, "worker_secret_literal", "CRITICAL", "d", long_).to_dict()["masked_snippet"]
+        self.assertEqual(masked, long_[:4] + "...[REDACTED]")
+        self.assertNotIn(long_[-4:], masked)
+
+    def test_worker_secret_references_comments_and_provisioning_from_env_are_not_flagged(self):
+        findings = self._scan_fixture({
+            "scripts/env.sh": (
+                'export WEBHOOK_SECRET="$PIPEFISH_WEBHOOK_SECRET"\n'
+                'export TWILIO_AUTH_TOKEN="%TWILIO_AUTH_TOKEN_VALUE%"\n'
+                'export WEBHOOK_SECRET_FILE="$SECRETS_DIR/webhook.key"\n'
+                "# WEBHOOK_SECRET=see-the-rotation-runbook-first\n"
+                "export NODE_ENV=production  # TWILIO_AUTH_TOKEN=see-the-rotation-runbook\n"
+                'if [ -z "${WEBHOOK_SECRET:-}" ]; then echo "WEBHOOK_SECRET is required"; fi\n'
+            ),
+            "Dockerfile": (
+                "ENV TWILIO_AUTH_TOKEN=${TWILIO_AUTH_TOKEN} VAPI_WEBHOOK_SECRET=${VAPI_WEBHOOK_SECRET}\n"
+                "ENV WEBHOOK_SECRET $WEBHOOK_SECRET_FROM_BUILD_ARG\n"
+            ),
+            "README.md": 'echo "$WEBHOOK_SECRET" | npx wrangler secret put WEBHOOK_SECRET\n',
+        })
+        flagged = [(f.file_path, f.snippet) for f in findings if f.rule_id == "worker_secret_literal"]
+        self.assertEqual(flagged, [])
+
+    def test_worker_secret_references_prose_and_error_messages_are_not_flagged(self):
+        findings = self._scan_fixture({
+            "scripts/env.sh": (
+                'export WEBHOOK_SECRET="${WEBHOOK_SECRET}"\n'
+                'export TWILIO_AUTH_TOKEN="${TWILIO_AUTH_TOKEN:-$FALLBACK_TWILIO_TOKEN}"\n'
+                ': "${VAPI_WEBHOOK_SECRET:?missing-vapi-webhook-secret}"\n'
+            ),
+            # Descriptions keyed by the name, and prose defaults passed as arguments, are not values.
+            "src/help.ts": 'const help = { WEBHOOK_SECRET: "HMAC key for the generic webhook receiver" };\n',
+            "sdk/help.py": 'key = os.getenv("WEBHOOK_SECRET", "HMAC key used for signing")\n',
+            "src/placeholder.ts": 'const WEBHOOK_SECRET = "your secret goes here";\n',
+            "src/required.ts": 'const REQUIRED = [\n  "WEBHOOK_SECRET",\n  "TWILIO_AUTH_TOKEN",\n];\n',
+        })
+        flagged = [(f.file_path, f.snippet) for f in findings if f.rule_id == "worker_secret_literal"]
+        self.assertEqual(flagged, [])
+
+    def test_worker_secret_names_without_literal_values_are_not_flagged(self):
+        findings = self._scan_fixture({
+            "src/index.ts": (
+                'const REQUIRED = ["WEBHOOK_SECRET", "TWILIO_AUTH_TOKEN", "VAPI_WEBHOOK_SECRET"];\n'
+                'const secret = env.WEBHOOK_SECRET ?? "";\n'
+                'const token = env.TWILIO_AUTH_TOKEN || process.env.TWILIO_AUTH_TOKEN;\n'
+                'const vapi = env.VAPI_WEBHOOK_SECRET || env.WEBHOOK_SECRET;\n'
+                'const lower = ["webhook_secret", "twilio_auth_token"];\n'
+            ),
+            "src/required.ts": (
+                'const REQUIRED = ["WEBHOOK_SECRET", "TWILIO_AUTH_TOKEN", "TWILIO_ACCOUNT_SID"];\n'
+                'const typed: string = env.WEBHOOK_SECRET ?? "";\n'
+            ),
+            "sdk/client.py": (
+                'TOKEN = os.getenv("TWILIO_AUTH_TOKEN", "")\n'
+                'key = os.environ["WEBHOOK_SECRET"].encode()\n'
+                "WEBHOOK_SECRET: str = os.environ['WEBHOOK_SECRET']\n"
+            ),
+            # Unquoted right-hand sides in source code are expressions, not literals.
+            "sdk/settings.py": (
+                "webhook_secret = load_secret_from_vault()\n"
+                "twilio_auth_token = settings.twilio_auth_token\n"
+            ),
+            "deploy/compose.yml": "environment:\n  - WEBHOOK_SECRET=${WEBHOOK_SECRET}\n",
+            "deploy/workflow.yml": "env:\n  WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}\n",
+            "config/.dev.vars.example": (
+                "WEBHOOK_SECRET=${WEBHOOK_SECRET}\n"
+                'TWILIO_AUTH_TOKEN="<your-twilio-auth-token>"\n'
+                "VAPI_WEBHOOK_SECRET=your-vapi-webhook-secret-here\n"
+                "TWILIO_AUTH_TOKEN=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n"
+            ),
+            "docs/secrets.md": 'VAPI_WEBHOOK_SECRET: "Shared secret Vapi sends in X-Vapi-Secret"\n',
+            "README.md": "Set `WEBHOOK_SECRET` to `new_secret,old_secret` while rotating.\n",
+        })
+        self.assertEqual([f for f in findings if f.rule_id == "worker_secret_literal"], [])
+
+    def test_allowlisted_webhook_secret_fixtures_are_not_flagged(self):
+        findings = self._scan_fixture({
+            "sdk/webhook_example.py": 'SECRET = "whsec_test_secret_9941"\n',
+            "docs/sample.md": "Use `whsec_sample_secret_value` in local examples.\n",
+        })
+        self.assertEqual(findings, [])
 
     def test_report_generation(self):
         findings = self.manager.scan()

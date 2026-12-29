@@ -158,8 +158,10 @@ global npm install is not required.
 
 Cloudflare **Workers Builds** is connected to this repository and deploys on
 every push to `main`. It runs the build command declared in `wrangler.jsonc`,
-so no build step needs configuring in the dashboard and no build secrets are needed.
-The Worker itself needs one runtime secret; see [Worker secrets](#worker-secrets).
+so no build step needs configuring in the dashboard and no build secrets are
+needed. The Worker does need three runtime secrets, `WEBHOOK_SECRET`,
+`TWILIO_AUTH_TOKEN` and `VAPI_WEBHOOK_SECRET`, plus the optional
+`RESEND_API_KEY`; see [Runtime secrets](#runtime-secrets).
 
 To deploy by hand instead:
 
@@ -177,22 +179,98 @@ Set both secrets below only if you want GitHub Actions to own the deploy:
 | `CLOUDFLARE_API_TOKEN` | Token using the **Edit Cloudflare Workers** template, scoped to the `pipefishlabs.io` zone |
 | `CLOUDFLARE_ACCOUNT_ID` | Account ID from the Cloudflare dashboard sidebar |
 
-### Worker secrets
+### Runtime secrets
 
-| Secret | Used by | If unset |
-| --- | --- | --- |
-| `WEBHOOK_SECRET` | `POST /api/v1/webhooks/:agent_key` HMAC check (`X-PipeFish-Signature: t={unix_ts},v1={hex}`, where `v1` is HMAC-SHA256 of `{t}.{raw_body}`, with a 300 s window) | The endpoint fails closed: every request gets `503` |
-| `RESEND_API_KEY` | Plain-text team notification from `POST /api/v1/leads` (see Lead intake below) | No notification; leads are still stored in D1 |
+`POST /api/v1/webhooks/:agent_key` only accepts HMAC-signed requests, and it
+fails closed:
 
-Set them on the Worker that serves the site, never in `wrangler.jsonc`:
+| Condition | Response |
+| --- | --- |
+| `WEBHOOK_SECRET` is unset or blank | `503 {"error": "Webhook receiver unavailable"}`, plus a `webhook.secret_unconfigured` warning in the Worker logs |
+| No `X-PipeFish-Signature` (or `X-Signature`) header | `401 {"error": "Unauthorized webhook payload"}` |
+| Wrong secret, altered body, malformed header, or timestamp more than 300 s off | `401 {"error": "Unauthorized webhook payload"}` |
+| Valid signature | `202`, and the payload is dispatched to the agent |
+
+There is no default secret. Set it as an encrypted Worker secret, never in
+`wrangler.jsonc` `vars`. Generate a value and keep it in your password manager,
+because webhook senders need the same value:
+
+```bash
+openssl rand -hex 32
+```
+
+Then store it on the Worker. Wrangler prompts for the value:
 
 ```bash
 npx wrangler secret put WEBHOOK_SECRET
 ```
 
-`WEBHOOK_SECRET` accepts a comma-separated list during rotation, and a sender may
-include up to four `v1=` values. `t` must be plain digits and each `v1` 64 hex
-characters. Requests without a valid signature get `401`.
+To rotate without downtime, set `WEBHOOK_SECRET` to `new_secret,old_secret`,
+move every sender to the new secret, then set it to `new_secret` alone.
+
+Senders sign `<unix_seconds>.<raw_body>` with HMAC-SHA256 and send
+`X-PipeFish-Signature: t=<unix_seconds>,v1=<hex_digest>`. `t` must appear once
+as plain digits and each `v1` must be 64 hex characters; a sender may include
+up to four `v1=` values while rotating.
+
+`wrangler secret put` stores the value on the Worker only, so a shell that signs
+requests needs its own copy. Read it without echoing or writing it to shell
+history, and check it is set before signing:
+
+```bash
+read -rsp 'WEBHOOK_SECRET: ' WEBHOOK_SECRET && echo && export WEBHOOK_SECRET
+```
+
+The digest is computed by a process that reads the key from its environment,
+so the key never appears in a command line (`openssl dgst -hmac "$KEY"` would
+expose it to other local users through the process list):
+
+```bash
+: "${WEBHOOK_SECRET:?export WEBHOOK_SECRET first}"
+body='{"event":"ping"}'; ts=$(date +%s)
+sig=$(printf '%s.%s' "$ts" "$body" | python3 -c 'import hashlib, hmac, os, sys; print(hmac.new(os.environ["WEBHOOK_SECRET"].encode(), sys.stdin.buffer.read(), hashlib.sha256).hexdigest())')
+curl -X POST https://pipefishlabs.io/api/v1/webhooks/receptionist \
+  -H 'Content-Type: application/json' \
+  -H "X-PipeFish-Signature: t=${ts},v1=${sig}" \
+  --data-raw "$body"
+```
+
+From Python, `WebhookVerifier(secret).compute_signature(body_bytes, int(time.time()))`
+in `sdk/webhook_verifier.py` produces the same header.
+
+#### Voice webhooks
+
+The carrier webhooks verify the provider's own authentication and fail closed
+the same way: `503` while their secret is unset, `401` unless it verifies.
+
+| Route | Worker secret | What is checked |
+| --- | --- | --- |
+| `POST /api/v1/webhooks/voice/twilio` | `TWILIO_AUTH_TOKEN` | `X-Twilio-Signature`: HMAC-SHA1 of the full webhook URL plus the sorted form parameters, keyed with the auth token. JSON bodies must carry a signed `bodySHA256` query parameter that matches the body. A verified callback also needs exactly one known `CallStatus` and one `CallSid`, or it gets `400`. |
+| `POST /api/v1/webhooks/voice/vapi` | `VAPI_WEBHOOK_SECRET` | The server URL secret, sent by Vapi as `X-Vapi-Secret` (or `Authorization: Bearer <secret>`), compared in constant time. `X-Vapi-Secret` wins when both are sent. |
+
+```bash
+npx wrangler secret put TWILIO_AUTH_TOKEN
+```
+
+```bash
+npx wrangler secret put VAPI_WEBHOOK_SECRET
+```
+
+`TWILIO_AUTH_TOKEN` is the auth token of the Twilio account that owns the
+numbers pointing at this Worker. Twilio signs the exact URL configured on the
+number, so configure `https://pipefishlabs.io/api/v1/webhooks/voice/twilio`
+there. To rotate, promote Twilio's secondary token with
+`TWILIO_AUTH_TOKEN=primary,secondary` set, then drop the old one.
+`VAPI_WEBHOOK_SECRET` must equal the secret configured on the Vapi assistant's
+server URL; it also accepts `new,old` during rotation.
+
+`npm run verify:edge` (and `scripts/verify_live_edge.py`) signs its voice
+requests when `TWILIO_AUTH_TOKEN` and `VAPI_WEBHOOK_SECRET` are exported in
+your shell. Without them it checks that the live routes reject unsigned calls.
+
+`RESEND_API_KEY` is optional: it sends the plain-text team notification for
+`POST /api/v1/leads` (see [Lead intake](#lead-intake-post-apiv1leads)). While it
+is unset there is no notification, and leads are still stored in D1.
 
 ### Lead intake (`POST /api/v1/leads`)
 

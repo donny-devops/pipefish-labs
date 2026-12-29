@@ -17,7 +17,25 @@ import { handleLeadIntake, purgeExpiredLeads, type LeadEnv } from "./leads.ts";
 export interface Env extends LeadEnv {
   ASSETS: Fetcher;
   ENVIRONMENT?: string;
+  /**
+   * HMAC-SHA256 signing secret for POST /api/v1/webhooks/:agent_key.
+   * Set it as an encrypted Worker secret (`npx wrangler secret put WEBHOOK_SECRET`),
+   * never in wrangler.jsonc `vars`. A comma-separated list ("new,old") is accepted
+   * during rotation. While it is unset or blank the receiver fails closed with 503.
+   */
   WEBHOOK_SECRET?: string;
+  /**
+   * Twilio auth token used to verify `X-Twilio-Signature` on POST /api/v1/webhooks/voice/twilio.
+   * Set with `npx wrangler secret put TWILIO_AUTH_TOKEN`; "primary,secondary" is accepted while
+   * rotating to Twilio's secondary token. While unset or blank the route fails closed with 503.
+   */
+  TWILIO_AUTH_TOKEN?: string;
+  /**
+   * Vapi server URL secret checked on POST /api/v1/webhooks/voice/vapi, sent by Vapi as
+   * `X-Vapi-Secret` or as a Bearer credential. Set with `npx wrangler secret put VAPI_WEBHOOK_SECRET`;
+   * comma-separated values are accepted during rotation. While unset or blank the route fails closed with 503.
+   */
+  VAPI_WEBHOOK_SECRET?: string;
   PQC_HARDENING_ENABLED?: string;
 }
 
@@ -564,10 +582,31 @@ function jsonResponse(data: unknown, status = 200, customHeaders: Record<string,
   });
 }
 
+type LogLevel = "info" | "warn" | "error";
+
+/** Emits one JSON log line so Workers Observability can index the fields. */
+function logEvent(level: LogLevel, event: string, fields: Record<string, unknown> = {}): void {
+  const line = JSON.stringify({
+    level,
+    event,
+    service: "pipefish-labs-edge-mesh",
+    ts: new Date().toISOString(),
+    ...fields,
+  });
+  if (level === "error") console.error(line);
+  else if (level === "warn") console.warn(line);
+  else console.log(line);
+}
+
 const WEBHOOK_SIGNATURE_TOLERANCE_SECONDS = 300;
 const WEBHOOK_MAX_SIGNATURE_CANDIDATES = 4;
 const UNIX_TIMESTAMP_PATTERN = /^\d{1,12}$/;
 const HEX_SHA256_PATTERN = /^[0-9a-f]{64}$/;
+
+/** Splits a comma-separated secret value into its rotation candidates, dropping blanks. */
+function parseSecretList(raw: string | undefined): string[] {
+  return (raw ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+}
 
 function hexToBytes(hex: string): Uint8Array {
   const bytes = new Uint8Array(hex.length / 2);
@@ -577,24 +616,278 @@ function hexToBytes(hex: string): Uint8Array {
   return bytes;
 }
 
+const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+function base64ToBytes(b64: string): Uint8Array | null {
+  if (!b64 || !BASE64_PATTERN.test(b64)) return null;
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+async function sha256Hex(data: Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Constant-time string equality: both values are MACed under a fresh random key and the MACs are
+ * compared by `crypto.subtle.verify`, so timing reveals neither content nor length of `expected`.
+ */
+async function constantTimeEqual(expected: string, provided: string): Promise<boolean> {
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    crypto.getRandomValues(new Uint8Array(32)),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign", "verify"]
+  );
+  const mac = await crypto.subtle.sign("HMAC", key, encoder.encode(expected));
+  return crypto.subtle.verify("HMAC", key, mac, encoder.encode(provided));
+}
+
+type VerificationResult = { valid: boolean; reason?: string };
+
+/** Logs and answers a webhook request that arrived while its signing secret is not configured. */
+function webhookSecretUnconfigured(provider: string, path: string, requestRef: string, secretName: string): Response {
+  logEvent("warn", "webhook.secret_unconfigured", {
+    provider,
+    path,
+    request_ref: requestRef,
+    action: "rejected",
+    status: 503,
+    remediation: `Set the signing secret with \`npx wrangler secret put ${secretName}\`.`,
+  });
+  return jsonResponse({ error: "Webhook receiver unavailable" }, 503);
+}
+
+/** Logs and answers a webhook request whose authentication failed. */
+function webhookUnauthorized(provider: string, path: string, requestRef: string, reason: string | undefined): Response {
+  logEvent("warn", "webhook.signature_rejected", { provider, path, request_ref: requestRef, reason, status: 401 });
+  return jsonResponse({ error: "Unauthorized webhook payload", details: reason }, 401);
+}
+
+/** Logs and answers an authenticated webhook request whose payload cannot be processed unambiguously. */
+function webhookPayloadRejected(provider: string, path: string, requestRef: string, error: string, reason: string): Response {
+  logEvent("warn", "webhook.payload_rejected", { provider, path, request_ref: requestRef, reason, status: 400 });
+  return jsonResponse({ error, details: reason }, 400);
+}
+
+/** Call statuses Twilio sends to voice webhooks and status callbacks. */
+const TWILIO_CALL_STATUSES: ReadonlySet<string> = new Set([
+  "queued", "initiated", "ringing", "in-progress", "completed", "busy", "failed", "no-answer", "canceled",
+]);
+const TWILIO_MISSED_CALL_STATUSES: ReadonlySet<string> = new Set(["busy", "no-answer", "failed", "canceled"]);
+/** Twilio call SIDs are "CA" followed by 32 hex digits; any letters or digits after "CA" are accepted. */
+const TWILIO_CALL_SID = /^CA[0-9A-Za-z]{1,62}$/;
+
+type TwilioRouting = { ok: true; callStatus: string; callSid: string } | { ok: false; reason: string };
+
+/**
+ * Reads the fields that route a verified Twilio callback, refusing anything it would have to guess at.
+ *
+ * The body is parsed the way it was signed, never by the unsigned Content-Type: a signed bodySHA256
+ * means a JSON body; without one, verification only passes form-encoded or empty bodies.
+ *
+ * X-Twilio-Signature covers sorted name+value pairs concatenated with no separator, and only the
+ * sorted distinct values of a repeated name. One signature therefore also verifies
+ * `CallStatusno-=answer`, `CallSid=CA…CallStatusno-answer`, or repeated values in another order, and
+ * twilio-node's validateRequest accepts them too. Each of those leaves CallStatus missing, repeated or
+ * outside Twilio's set, so requiring exactly one known CallStatus and one well-formed CallSid means a
+ * valid signature is only ever routed the way Twilio sent the call.
+ */
+function readTwilioRouting(rawBody: string, signedAsJson: boolean): TwilioRouting {
+  let statuses: unknown[];
+  let sids: unknown[];
+  if (signedAsJson) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawBody);
+    } catch {
+      return { ok: false, reason: "body signed through bodySHA256 is not JSON" };
+    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { ok: false, reason: "body signed through bodySHA256 is not a JSON object" };
+    }
+    const fields = parsed as Record<string, unknown>;
+    statuses = Object.hasOwn(fields, "CallStatus") ? [fields.CallStatus] : [];
+    sids = Object.hasOwn(fields, "CallSid") ? [fields.CallSid] : [];
+  } else {
+    const form = new URLSearchParams(rawBody);
+    statuses = form.getAll("CallStatus");
+    sids = form.getAll("CallSid");
+  }
+
+  if (statuses.length !== 1) return { ok: false, reason: statuses.length === 0 ? "CallStatus missing" : "CallStatus repeated" };
+  const callStatus = statuses[0];
+  if (typeof callStatus !== "string" || !TWILIO_CALL_STATUSES.has(callStatus)) {
+    return { ok: false, reason: "CallStatus is not a Twilio call status" };
+  }
+  if (sids.length !== 1) return { ok: false, reason: sids.length === 0 ? "CallSid missing" : "CallSid repeated" };
+  const callSid = sids[0];
+  if (typeof callSid !== "string" || !TWILIO_CALL_SID.test(callSid)) {
+    return { ok: false, reason: "CallSid is not a Twilio call SID" };
+  }
+  return { ok: true, callStatus, callSid };
+}
+
+/**
+ * Re-encodes a URL's query the way Node's legacy `querystring` module does, which Twilio's backend
+ * uses for some URLs: `querystring.parse` collects values into a plain object, so names come out in
+ * JavaScript property order (integer-like names first in ascending numeric order, then the rest in
+ * first-seen order), each name's values in received order, every component percent-encoded.
+ * Everything before the query is kept verbatim: re-serializing through `URL` would drop an explicit
+ * default port such as `:443`, losing the port-plus-legacy-query form.
+ */
+function withLegacyQuerystring(rawUrl: string): string {
+  const queryStart = rawUrl.indexOf("?");
+  if (queryStart === -1) return rawUrl;
+  const fragmentStart = rawUrl.indexOf("#", queryStart);
+  const rawQuery = rawUrl.slice(queryStart + 1, fragmentStart === -1 ? undefined : fragmentStart);
+  if (!rawQuery) return rawUrl;
+  // A null-prototype object reproduces querystring.parse's key order exactly, including for
+  // names such as "__proto__", which become ordinary own properties here.
+  const grouped: Record<string, string[]> = Object.create(null);
+  for (const [name, value] of new URLSearchParams(rawQuery)) {
+    (grouped[name] ??= []).push(value);
+  }
+  const query = Object.keys(grouped)
+    .flatMap((name) => grouped[name].map((v) => `${encodeURIComponent(name)}=${encodeURIComponent(v)}`))
+    .join("&");
+  return `${rawUrl.slice(0, queryStart)}?${query}`;
+}
+
+/**
+ * URL forms Twilio may have signed, mirroring the official helper libraries: the URL as received,
+ * without its port, with the scheme's default port spelled out, and each of those with the query
+ * re-encoded in the legacy form.
+ */
+function twilioSignedUrlCandidates(requestUrl: string): string[] {
+  const parsed = new URL(requestUrl);
+  const withoutPort = new URL(requestUrl);
+  withoutPort.port = "";
+  let withPort = parsed.toString();
+  if (!parsed.port) {
+    const userinfo = parsed.username || parsed.password
+      ? `${parsed.username}${parsed.password ? `:${parsed.password}` : ""}@`
+      : "";
+    const port = parsed.protocol === "https:" ? "443" : "80";
+    withPort = `${parsed.protocol}//${userinfo}${parsed.host}:${port}${parsed.pathname}${parsed.search}${parsed.hash}`;
+  }
+  const bases = [requestUrl, withoutPort.toString(), withPort];
+  return [...new Set([...bases, ...bases.map(withLegacyQuerystring)])];
+}
+
+/** Twilio's signed parameter string: names sorted, each name's distinct values sorted, as name+value. */
+function twilioParamString(params: URLSearchParams): string {
+  const grouped = new Map<string, Set<string>>();
+  for (const [name, value] of params) {
+    if (!grouped.has(name)) grouped.set(name, new Set());
+    grouped.get(name)!.add(value);
+  }
+  let out = "";
+  for (const name of [...grouped.keys()].sort()) {
+    for (const value of [...grouped.get(name)!].sort()) out += name + value;
+  }
+  return out;
+}
+
+/**
+ * Verifies `X-Twilio-Signature`: base64 HMAC-SHA1, keyed with the auth token, over the full request URL
+ * followed by the sorted form parameters. JSON webhooks are signed over the URL only, and the body is
+ * bound by the signed `bodySHA256` query parameter, which must match the SHA-256 of the raw body bytes.
+ */
+async function verifyTwilioSignature(
+  authTokens: string[],
+  requestUrl: string,
+  contentType: string,
+  rawBody: Uint8Array,
+  signatureHeader: string | null
+): Promise<VerificationResult> {
+  if (signatureHeader === null) {
+    return { valid: false, reason: "Missing X-Twilio-Signature header" };
+  }
+  const signature = base64ToBytes(signatureHeader.trim());
+  if (!signature || signature.length !== 20) {
+    return { valid: false, reason: "Malformed X-Twilio-Signature header" };
+  }
+
+  const bodyHash = new URL(requestUrl).searchParams.get("bodySHA256");
+  let paramString = "";
+  if (bodyHash === null) {
+    if (contentType.toLowerCase().includes("application/x-www-form-urlencoded")) {
+      paramString = twilioParamString(new URLSearchParams(new TextDecoder().decode(rawBody)));
+    } else if (rawBody.byteLength > 0) {
+      return { valid: false, reason: "Request body is not covered by the signature (expected form encoding or bodySHA256)" };
+    }
+  }
+
+  const encoder = new TextEncoder();
+  const candidates = twilioSignedUrlCandidates(requestUrl).map((u) => encoder.encode(u + paramString));
+  let signatureMatches = false;
+  for (const token of authTokens) {
+    const key = await crypto.subtle.importKey(
+      "raw",
+      encoder.encode(token),
+      { name: "HMAC", hash: "SHA-1" },
+      false,
+      ["verify"]
+    );
+    for (const data of candidates) {
+      if (await crypto.subtle.verify("HMAC", key, signature, data)) {
+        signatureMatches = true;
+        break;
+      }
+    }
+    if (signatureMatches) break;
+  }
+  if (!signatureMatches) {
+    return { valid: false, reason: "Twilio signature mismatch" };
+  }
+
+  if (bodyHash !== null && (await sha256Hex(rawBody)) !== bodyHash.toLowerCase()) {
+    return { valid: false, reason: "Body does not match signed bodySHA256" };
+  }
+  return { valid: true };
+}
+
+/**
+ * Verifies the Vapi server URL secret. `X-Vapi-Secret` is authoritative when present; otherwise an
+ * `Authorization: Bearer <secret>` credential is accepted. Comparison is constant-time.
+ */
+async function verifyVapiSecret(secrets: string[], headers: Headers): Promise<VerificationResult> {
+  let provided = headers.get("X-Vapi-Secret");
+  if (provided === null) {
+    const match = /^Bearer\s+(.+)$/i.exec(headers.get("Authorization") ?? "");
+    provided = match ? match[1].trim() : null;
+  }
+  if (!provided) {
+    return { valid: false, reason: "Missing X-Vapi-Secret header or Bearer credential" };
+  }
+  for (const secret of secrets) {
+    if (await constantTimeEqual(secret, provided)) return { valid: true };
+  }
+  return { valid: false, reason: "Vapi secret mismatch" };
+}
+
 /**
  * Verifies `X-PipeFish-Signature: t=<unix_seconds>,v1=<hex HMAC-SHA256>` over
  * `"<t>.<raw_body>"`. Strict by design: `t` must appear once as plain digits, each
  * `v1` must be 64 hex characters (case-insensitive, up to four accepted so senders
  * can rotate), and the timestamp must sit within the replay window. Comparison uses
- * crypto.subtle.verify, which is constant-time. `secretsConfig` may hold several
- * comma-separated secrets during rotation.
+ * crypto.subtle.verify, which is constant-time. `secrets` holds the rotation candidates
+ * parsed from the comma-separated secret value.
  */
 async function verifyHmacSha256(
-  secretsConfig: string,
-  payload: string,
+  secrets: string[],
+  payload: Uint8Array,
   signatureHeader: string | null
 ): Promise<{ valid: boolean; reason?: string }> {
   if (!signatureHeader) {
     return { valid: false, reason: "Missing X-PipeFish-Signature header" };
   }
-
-  const secrets = secretsConfig.split(",").map((s) => s.trim()).filter(Boolean);
   if (secrets.length === 0) {
     return { valid: false, reason: "No signing secret configured" };
   }
@@ -623,7 +916,10 @@ async function verifyHmacSha256(
     return { valid: false, reason: `Timestamp outside tolerance (drift: ${drift}s > ${WEBHOOK_SIGNATURE_TOLERANCE_SECONDS}s)` };
   }
 
-  const signedPayload = new TextEncoder().encode(`${timestamp}.${payload}`);
+  const prefix = new TextEncoder().encode(`${timestamp}.`);
+  const signedPayload = new Uint8Array(prefix.byteLength + payload.byteLength);
+  signedPayload.set(prefix);
+  signedPayload.set(payload, prefix.byteLength);
   for (const secret of secrets) {
     const key = await crypto.subtle.importKey(
       "raw",
@@ -702,32 +998,36 @@ export default {
     }
 
     // 5a. Inbound Twilio Carrier Voice Webhook (/api/v1/webhooks/voice/twilio)
+    // Fails closed: 503 while TWILIO_AUTH_TOKEN is unset, 401 unless X-Twilio-Signature verifies.
     if (url.pathname === "/api/v1/webhooks/voice/twilio" && request.method === "POST") {
+      const requestRef = request.headers.get("cf-ray") ?? crypto.randomUUID();
+      const authTokens = parseSecretList(env.TWILIO_AUTH_TOKEN);
+      if (authTokens.length === 0) {
+        return webhookSecretUnconfigured("twilio", url.pathname, requestRef, "TWILIO_AUTH_TOKEN");
+      }
+
+      const contentType = request.headers.get("Content-Type") || "";
+      // Verify the bytes as received; parse a decoded copy.
+      const rawBytes = new Uint8Array(await request.arrayBuffer());
+      const rawBody = new TextDecoder().decode(rawBytes);
+      const verification = await verifyTwilioSignature(
+        authTokens,
+        request.url,
+        contentType,
+        rawBytes,
+        request.headers.get("X-Twilio-Signature")
+      );
+      if (!verification.valid) {
+        return webhookUnauthorized("twilio", url.pathname, requestRef, verification.reason);
+      }
+
+      const routing = readTwilioRouting(rawBody, url.searchParams.get("bodySHA256") !== null);
+      if (!routing.ok) {
+        return webhookPayloadRejected("twilio", url.pathname, requestRef, "Invalid Twilio callback", routing.reason);
+      }
+
       try {
-        const contentType = request.headers.get("Content-Type") || "";
-        let from = "+15550192834";
-        let to = "+18005550199";
-        let callStatus = "completed";
-        let callSid = `CA${crypto.randomUUID().replace(/-/g, "").slice(0, 32)}`;
-
-        if (contentType.includes("application/x-www-form-urlencoded")) {
-          const formData = await request.formData();
-          from = String(formData.get("From") || from);
-          to = String(formData.get("To") || to);
-          callStatus = String(formData.get("CallStatus") || callStatus).toLowerCase();
-          callSid = String(formData.get("CallSid") || callSid);
-        } else {
-          try {
-            const bodyJson = await request.json() as Record<string, unknown>;
-            from = String(bodyJson.From || from);
-            to = String(bodyJson.To || to);
-            callStatus = String(bodyJson.CallStatus || callStatus).toLowerCase();
-            callSid = String(bodyJson.CallSid || callSid);
-          } catch {}
-        }
-
-        const isMissed = ["busy", "no-answer", "failed", "canceled"].includes(callStatus);
-        const targetKey = isMissed ? "missedcalltextback" : "receptionist";
+        const targetKey = TWILIO_MISSED_CALL_STATUSES.has(routing.callStatus) ? "missedcalltextback" : "receptionist";
 
         // Generate TwiML XML response
         const twiml = `<?xml version="1.0" encoding="UTF-8"?>
@@ -741,7 +1041,7 @@ export default {
           headers: {
             "Content-Type": "text/xml; charset=utf-8",
             "X-PipeFish-Agent": targetKey,
-            "X-PipeFish-CallSid": callSid,
+            "X-PipeFish-CallSid": routing.callSid,
             "X-PipeFish-ZDR": "enclave-active",
             ...CORS_HEADERS,
             ...SECURITY_HEADERS,
@@ -760,7 +1060,18 @@ export default {
     }
 
     // 5b. Inbound Vapi Voice Assistant Webhook (/api/v1/webhooks/voice/vapi)
+    // Fails closed: 503 while VAPI_WEBHOOK_SECRET is unset, 401 unless the Vapi secret matches.
     if (url.pathname === "/api/v1/webhooks/voice/vapi" && request.method === "POST") {
+      const requestRef = request.headers.get("cf-ray") ?? crypto.randomUUID();
+      const vapiSecrets = parseSecretList(env.VAPI_WEBHOOK_SECRET);
+      if (vapiSecrets.length === 0) {
+        return webhookSecretUnconfigured("vapi", url.pathname, requestRef, "VAPI_WEBHOOK_SECRET");
+      }
+      const verification = await verifyVapiSecret(vapiSecrets, request.headers);
+      if (!verification.valid) {
+        return webhookUnauthorized("vapi", url.pathname, requestRef, verification.reason);
+      }
+
       try {
         const vapiBody = await request.json() as Record<string, unknown>;
         const message = (vapiBody.message as Record<string, unknown>) || vapiBody;
@@ -783,21 +1094,26 @@ export default {
     }
 
     // 5c. Generic Inbound Webhook Handler (/api/v1/webhooks/:agent_key)
-    // Fails closed: every request must carry a valid X-PipeFish-Signature made with
-    // WEBHOOK_SECRET (comma-separated for rotation), and the endpoint refuses all
-    // traffic while that secret is unset. Authentication runs before any routing.
+    // Fails closed: with no WEBHOOK_SECRET configured every request gets 503, and
+    // every request must carry a valid signature (401 otherwise). Authentication
+    // runs before agent routing so unauthenticated callers learn nothing about it.
     if (url.pathname.startsWith("/api/v1/webhooks/") && !url.pathname.startsWith("/api/v1/webhooks/voice/") && request.method === "POST") {
-      const secret = env.WEBHOOK_SECRET ?? "";
-      if (!secret.split(",").some((s) => s.trim())) {
-        console.error(JSON.stringify({ level: "error", event: "webhook_secret_missing", path: url.pathname }));
-        return jsonResponse({ error: "Webhook intake is not configured" }, 503);
+      const requestRef = request.headers.get("cf-ray") ?? crypto.randomUUID();
+      const logPath = url.pathname.slice(0, 128);
+      const secrets = parseSecretList(env.WEBHOOK_SECRET);
+      if (secrets.length === 0) {
+        return webhookSecretUnconfigured("pipefish", logPath, requestRef, "WEBHOOK_SECRET");
       }
 
-      const rawBody = await request.text();
-      const sigHeader = request.headers.get("X-PipeFish-Signature") || request.headers.get("X-Signature");
-      const verification = await verifyHmacSha256(secret, rawBody, sigHeader);
+      // The HMAC covers the raw bytes as sent; JSON parsing uses a decoded copy.
+      const rawBytes = new Uint8Array(await request.arrayBuffer());
+      const rawBody = new TextDecoder().decode(rawBytes);
+      // X-PipeFish-Signature is authoritative whenever present, even if empty;
+      // X-Signature is consulted only when the primary header is absent.
+      const sigHeader = request.headers.get("X-PipeFish-Signature") ?? request.headers.get("X-Signature");
+      const verification = await verifyHmacSha256(secrets, rawBytes, sigHeader);
       if (!verification.valid) {
-        return jsonResponse({ error: "Unauthorized webhook payload", details: verification.reason }, 401);
+        return webhookUnauthorized("pipefish", logPath, requestRef, verification.reason);
       }
 
       const rawKey = url.pathname.split("/").pop()?.toLowerCase() || "receptionist";

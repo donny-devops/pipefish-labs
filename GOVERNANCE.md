@@ -76,10 +76,12 @@ PipeFish Labs operates an **Autonomous AI Multi-Agent Mesh and Zero-Trust Operat
 - **Spam & Abuse Defense:** Contact lanes enforce cryptographic proof-of-work, IP reputation filtering, and verified payment/deposit authorization for high-volume outbound dispatch.
 
 ### 4.2 Webhook & Mailhook Verification Protocol
-- All incoming webhooks and mailhooks mandate **HMAC-SHA256 signature verification**:
+- Inbound webhooks on the edge Worker require **signature verification**. The generic receiver uses HMAC-SHA256:
   - Header: `X-PipeFish-Signature: t=<unix_seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw_body>")>`. `t` must appear once as plain digits; each `v1` must be 64 hex characters, and up to four are accepted to support rotation.
   - Timestamp Replay Window: Maximum allowable skew of `±300 seconds`, using the `t` value signed into the header.
-  - Fail-Closed Enforcement: Requests without a valid signature are rejected with `401`; the edge receiver answers `503` while no signing secret (`WEBHOOK_SECRET`) is configured.
+  - Fail-Closed Enforcement: On the authenticated webhook routes (`/api/v1/webhooks/:agent_key`, `/api/v1/webhooks/voice/twilio`, `/api/v1/webhooks/voice/vapi`), requests without a valid signature are rejected with `401`, and each route answers `503` while its secret is unset. There is no default secret.
+  - Carrier Webhooks: Twilio voice callbacks are verified with `X-Twilio-Signature` (HMAC-SHA1, keyed with `TWILIO_AUTH_TOKEN`) and Vapi callbacks with the server URL secret (`VAPI_WEBHOOK_SECRET`, constant-time comparison).
+  - Mailhooks: `POST /api/v1/mailhooks/inbound` does **not** authenticate senders yet. Mail providers sign inbound posts in provider-specific ways, so verification is pending the choice of provider; until then, treat mailhook payloads as untrusted input.
   - Idempotency: All webhook event IDs are deduplicated in Redis sliding-window caches.
 
 ### 4.3 Network Enclaves, VPS & IDS/IPS
