@@ -131,52 +131,5 @@ describe('Generic webhook authentication (/api/v1/webhooks/:agent_key)', () => {
   });
 });
 
-describe('Lead confirmation email (/api/v1/leads)', () => {
-  let originalFetch;
-  let sent;
-  before(() => {
-    originalFetch = globalThis.fetch;
-    globalThis.fetch = async (url, init) => {
-      sent.push({ url: String(url), body: JSON.parse(init.body) });
-      return new Response('{}', { status: 200 });
-    };
-  });
-  after(() => { globalThis.fetch = originalFetch; });
-
-  async function submitLead(fields) {
-    sent = [];
-    const req = new Request('https://pipefishlabs.io/api/v1/leads', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'Jane Doe', email: 'jane@example.com', company: 'Acme', ...fields }),
-    });
-    const res = await worker.fetch(req, env({ RESEND_API_KEY: 'test_key_not_real' }), ctx);
-    return { res, data: await res.json(), email: sent.find((c) => c.url === 'https://api.resend.com/emails')?.body };
-  }
-
-  test('names the selected plan from the server-side allowlist', async () => {
-    const { data, email } = await submitLead({ plan: 'operations', tier: 'operations' });
-    assert.equal(data.status, 'success');
-    assert.equal(data.plan, 'operations');
-    assert.match(email.html, /about the <strong>Operations<\/strong> plan/);
-    assert.match(email.html, /intent=fit/);
-    assert.doesNotMatch(email.html, /intent=audit|PQC Encrypted/);
-  });
-
-  test('maps legacy tier keys from older pages', async () => {
-    const { data, email } = await submitLead({ tier: 'Growth' });
-    assert.equal(data.plan, 'capture-recover');
-    assert.match(email.html, /<strong>Capture \+ Recover<\/strong>/);
-  });
-
-  test('never puts request input into the email HTML', async () => {
-    const payload = '<img src=x onerror=alert(1)><a href="https://evil.example">claim</a>';
-    for (const fields of [{ tier: payload }, { plan: payload }, { plan: '__proto__' }, { plan: 'toString' }]) {
-      const { data, email } = await submitLead(fields);
-      assert.equal(data.status, 'success');
-      assert.equal(data.plan, null);
-      assert.doesNotMatch(email.html, /onerror|evil\.example|<img/);
-      assert.doesNotMatch(email.html, /about the/);
-    }
-  });
-});
+// Lead intake (/api/v1/leads) is covered by tests/leads_intake.test.js, which also
+// asserts that the submitter is never emailed and that notifications carry no HTML.

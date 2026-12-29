@@ -127,6 +127,8 @@ There is no separate origin server, so there is no origin that can go down.
 | `scripts/build_site.py` | Copies the publishable site into `dist/` using a strict allowlist |
 | `wrangler.jsonc` | Points Cloudflare at `dist/`, sets routing and the custom domains |
 | `src/index.ts` | Serves `/health`, answers CORS preflight, defers everything else to the asset layer |
+| `src/leads.ts` | `POST /api/v1/leads`: validates, rate-limits and stores booking-drawer leads in D1 |
+| `db/d1/migrations/` | D1 (SQLite) schema for the lead store |
 | `_headers` / `_redirects` | Security headers, caching, and path redirects, applied at the edge |
 | `.github/workflows/deploy.yml` | Builds and deploys on every push to `main` |
 
@@ -309,8 +311,67 @@ the Resend `email_id`, which fetches the body from Resend's Received Emails API.
 The 300 s timestamp window bounds replays; `svix-id` is not deduplicated yet.
 
 `RESEND_API_KEY` is a different credential: the optional Resend API key that
-sends the lead confirmation email from `POST /api/v1/leads`. While it is unset
-the email is skipped and reported as simulated.
+sends the plain-text team notification for `POST /api/v1/leads` (see
+[Lead intake](#lead-intake-post-apiv1leads)). While it is unset there is no
+notification, and leads are still stored in D1.
+
+### Lead intake (`POST /api/v1/leads`)
+
+The booking drawer and the two `/trust/` forms (CISO audit package and mutual
+NDA, both filed as plan `custom` with the request details in `usecase`) post
+here. The Worker checks the origin, rate-limits per IP and per address
+(Cloudflare Rate Limiting bindings), validates every field against fixed length
+caps and the plan allowlist (`capture`, `capture-recover`, `operations`,
+`custom`), and writes the lead to the `LEADS_DB` D1 database. It answers
+`200 {"status":"success","lead_id":"pfl_lead_…"}` only after that write
+succeeds; anything else is a non-2xx JSON error, which the drawer answers with
+its email fallback and the `/trust/` forms with a "not recorded" message. The
+submitter is never emailed. When `RESEND_API_KEY` is set, the team inbox in
+`LEADS_NOTIFY_TO` gets a plain-text notification, which also serves as the
+fallback record if D1 is unavailable.
+
+`wrangler deploy` creates the `pipefish-leads` database on first deploy. Until
+its schema is applied the endpoint returns `503`, so apply it once after that
+deploy, and again whenever a migration is added:
+
+```bash
+npx wrangler d1 migrations apply pipefish-leads --remote
+```
+
+**Retention.** Lead rows are the one documented exception to the zero-data-retention
+policy (see `.github/copilot-instructions.md`). Every form that posts here tells the
+visitor their details are kept for up to 90 days. The Worker's scheduled handler
+(`triggers.crons`) runs `purgeExpiredLeads`, which deletes rows older than
+`LEADS_RETENTION_DAYS` (a `wrangler.jsonc` var: default 90, range 1–365). That uses
+`idx_leads_created_at` from migration `0002`, which the command above applies. If you
+change the period, update the form notices too; `tests/test_leads_d1_migration.py`
+checks that they match.
+
+Optional team notification (a Worker secret, never committed):
+
+```bash
+npx wrangler secret put RESEND_API_KEY
+```
+
+Newest untriaged leads:
+
+```bash
+npx wrangler d1 execute pipefish-leads --remote --command "SELECT id, created_at, plan, company, email FROM leads WHERE status = 'new' ORDER BY created_at DESC LIMIT 50"
+```
+
+If the deploy token cannot manage D1, create the database once with
+`npx wrangler d1 create pipefish-leads` and add the returned `database_id` to
+the `LEADS_DB` binding in `wrangler.jsonc`.
+
+| Status | `error` | Meaning |
+| --- | --- | --- |
+| 200 | — | Stored (or forwarded to the team inbox); body carries `lead_id` |
+| 400 | `validation_failed`, `invalid_json`, `invalid_payload` | Bad input; `fields` maps each bad field to a reason |
+| 403 | `origin_not_allowed` | Browser request from another site |
+| 413 | `payload_too_large` | Body over 16 KiB |
+| 415 | `unsupported_media_type` | Not `application/json` |
+| 429 | `rate_limited` | Per-IP (5/min) or per-address (3/min) limit; see `Retry-After` |
+| 503 | `lead_intake_unavailable` | Neither D1 nor the team notification accepted the lead |
 
 ### Notes on domains
 

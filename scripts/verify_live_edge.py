@@ -70,14 +70,20 @@ def test_endpoints():
     print(f"[PASS] 2. GET  /trust/                       -> HTTP {res.getcode()} (Trust Center rendered, {len(body)} bytes)")
 
     # 3. Booking / Leads Endpoint
-    lead_data = json.dumps({'name': 'Enterprise Tester', 'work_email': 'ciso@enterprise.com', 'tier': 'Growth'}).encode('utf-8')
+    # Sends a payload that must fail validation, so a production check proves the
+    # endpoint is live and validating without storing a lead or emailing the team.
+    lead_data = json.dumps({'name': 'Edge Verifier', 'email': 'verifier@example.com', 'company': 'PipeFish Labs', 'plan': 'not-a-plan'}).encode('utf-8')
     req = urllib.request.Request(f'{base}/api/v1/leads', data=lead_data, headers={'Content-Type': 'application/json', 'User-Agent': 'PipeFishVerifier/1.0'})
-    res = urllib.request.urlopen(req, timeout=10)
-    lead_resp = json.loads(res.read().decode('utf-8'))
-    assert res.getcode() == 200, f"Expected 200, got {res.getcode()}"
-    assert lead_resp.get("status") == "success"
-    assert lead_resp.get("receipt_hash", "").startswith("0x"), "receipt_hash missing or malformed"
-    print(f"[PASS] 3. POST /api/v1/leads                 -> HTTP {res.getcode()} (Receipt Hash: {lead_resp['receipt_hash'][:18]}...)")
+    try:
+        res = urllib.request.urlopen(req, timeout=10)
+        raise AssertionError(f"Expected 400 for an invalid plan, got {res.getcode()}")
+    except urllib.error.HTTPError as err:
+        lead_status = err.code
+        lead_resp = json.loads(err.read().decode('utf-8'))
+    assert lead_status == 400, f"Expected 400 for an invalid plan, got {lead_status}"
+    assert lead_resp.get("error") == "validation_failed", f"Unexpected lead response: {lead_resp}"
+    assert lead_resp.get("fields", {}).get("plan") == "not_allowed", f"Unexpected lead response: {lead_resp}"
+    print(f"[PASS] 3. POST /api/v1/leads                 -> HTTP {lead_status} (plan allowlist enforced, nothing stored)")
 
     # 4. Twilio Voice Webhook (X-Twilio-Signature)
     tw_url = f'{base}/api/v1/webhooks/voice/twilio'

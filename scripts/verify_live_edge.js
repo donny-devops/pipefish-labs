@@ -66,17 +66,20 @@ export async function testEndpoints() {
   console.log(`[PASS] 2. GET  /trust/                       -> HTTP ${res2.status} (Trust Center rendered, ${body2.length} bytes)`);
 
   // 3. Booking / Leads Endpoint
-  const leadPayload = JSON.stringify({ name: 'Enterprise Tester', work_email: 'ciso@enterprise.com', tier: 'Growth' });
+  // Sends a payload that must fail validation, so a production check proves the
+  // endpoint is live and validating without storing a lead or emailing the team.
+  const leadPayload = JSON.stringify({ name: 'Edge Verifier', email: 'verifier@example.com', company: 'PipeFish Labs', plan: 'not-a-plan' });
   const res3 = await fetch(`${base}/api/v1/leads`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'User-Agent': 'PipeFishVerifier/1.0' },
     body: leadPayload,
   });
   const leadResp = await res3.json();
-  if (res3.status !== 200) throw new Error(`3. Expected 200, got ${res3.status}`);
-  if (leadResp.status !== 'success') throw new Error(`3. Expected status success, got ${leadResp.status}`);
-  if (!leadResp.receipt_hash || !leadResp.receipt_hash.startsWith('0x')) throw new Error('receipt_hash missing or malformed');
-  console.log(`[PASS] 3. POST /api/v1/leads                 -> HTTP ${res3.status} (Receipt Hash: ${leadResp.receipt_hash.slice(0, 18)}...)`);
+  if (res3.status !== 400) throw new Error(`3. Expected 400 for an invalid plan, got ${res3.status}`);
+  if (leadResp.error !== 'validation_failed' || leadResp.fields?.plan !== 'not_allowed') {
+    throw new Error(`3. Expected validation_failed with plan not_allowed, got ${JSON.stringify(leadResp)}`);
+  }
+  console.log(`[PASS] 3. POST /api/v1/leads                 -> HTTP ${res3.status} (plan allowlist enforced, nothing stored)`);
 
   // 4. Twilio Voice Webhook (X-Twilio-Signature)
   const twUrl = `${base}/api/v1/webhooks/voice/twilio`;

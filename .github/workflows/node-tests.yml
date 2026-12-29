@@ -1,0 +1,41 @@
+name: Node Test Suite
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: node-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Worker & site tests (node --test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout Codebase
+        uses: actions/checkout@v7
+
+      # package.json requires >=22.18: the suites import the Worker's .ts modules
+      # through Node's built-in type stripping and use node:sqlite for the D1 stub.
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22.x'
+
+      - name: Check Node version against engines
+        run: |
+          node -e "const [maj,min]=process.versions.node.split('.').map(Number); if (maj < 22 || (maj === 22 && min < 18)) { console.error('Node ' + process.version + ' is below the >=22.18 engines requirement'); process.exit(1); }"
+          node --version
+
+      - name: Build site
+        run: npm run build
+
+      - name: Run tests
+        run: npm test

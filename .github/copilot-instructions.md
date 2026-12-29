@@ -16,6 +16,7 @@ PipeFish Labs is an enterprise autonomous multi-agent orchestration and zero-tru
 3. **Zero-Data Retention (ZDR) Compliance**:
    - Never write sensitive payload data or customer PII to persistent disk.
    - Use RAM-backed storage (`/tmp` tmpfs or SQLite `:memory:`) and apply `ZDRFilesystemScrubber.secure_scrub_file` before process exit.
+   - **Documented exception: website lead intake.** `POST /api/v1/leads` stores the contact details a visitor submits (name, email, company, optional phone and use case) in the D1 `leads` table so the team can reply. Every form that posts there must show the retention notice. Rows are deleted after `LEADS_RETENTION_DAYS` (default 90, max 365) by the Worker's scheduled `purgeExpiredLeads`. No IP address or user agent is stored, and the logs carry no submitted values. Do not widen this exception to other data without the owner's approval.
 
 4. **Code Quality & Testing**:
    - Python: Strictly adhere to Python 3.10+, PEP 8, and include Google-style docstrings and explicit type hints.
