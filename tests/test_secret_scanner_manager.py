@@ -1,3 +1,5 @@
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -34,8 +36,29 @@ class TestSecretScannerManager(unittest.TestCase):
 
     def test_repo_scan_is_clean(self):
         findings = self.manager.scan()
-        critical_findings = [f for f in findings if f.severity == "CRITICAL"]
-        self.assertEqual(len(critical_findings), 0, f"Found unexpected critical secrets: {critical_findings}")
+        blocking = [f.to_dict() for f in findings if f.severity in ("CRITICAL", "HIGH")]
+        self.assertEqual(blocking, [], f"Found unexpected CRITICAL or HIGH secrets: {blocking}")
+
+    def test_scan_strict_exits_non_zero_on_critical_or_high_findings(self):
+        # Runs the CLI as the pre-commit hook does. Values built at runtime so no token-shaped literal is
+        # committed: slack_token is HIGH, aws_access_key is CRITICAL.
+        script = Path(__file__).resolve().parent.parent / "security" / "secret_scanner_manager.py"
+        cases = {
+            "high_only": ({"src/a.ts": f'const t = "{"xo" + "xb-" + "1234567890" + "Q7w2R9t4Z1x8K3m6"}";\n'}, 1),
+            "critical": ({"src/a.ts": f'const k = "{"AK" + "IA" + "Q7W2R9T4Z1X8K3M6"}";\n'}, 1),
+            "clean": ({"src/a.ts": "const ok = 1;\n"}, 0),
+        }
+        for name, (files, expected) in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                for rel_path, content in files.items():
+                    target = Path(tmp) / rel_path
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(content, encoding="utf-8")
+                result = subprocess.run(
+                    [sys.executable, str(script), "--scan-strict", "--root-dir", tmp],
+                    capture_output=True, text=True, timeout=60,
+                )
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
 
     def _scan_fixture(self, files):
         with tempfile.TemporaryDirectory() as tmp:

@@ -518,7 +518,9 @@ def main():
         else:
             print("[CLEAN] No unauthorized active secrets or private keys detected.")
 
-    if args.scan_strict and report["findings_by_severity"]["CRITICAL"] > 0:
+    # CRITICAL and HIGH block, MEDIUM and LOW are reported only, as the --scan-strict help text says.
+    severities = report["findings_by_severity"]
+    if args.scan_strict and (severities["CRITICAL"] > 0 or severities["HIGH"] > 0):
         sys.exit(1)
 
 if __name__ == "__main__":
