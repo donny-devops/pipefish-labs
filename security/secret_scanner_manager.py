@@ -213,8 +213,8 @@ def never_fixture(value: str) -> bool:
 
 
 def is_aws_documentation_key(value: str) -> bool:
-    """AWS documents its example access key IDs with an `EXAMPLE` suffix (`AKIAIOSFODNN7EXAMPLE`). Only the
-    suffix counts: a key that merely contains `EXAMPLE` is reported."""
+    """AWS documents its example access key IDs with an `EXAMPLE` suffix (the ID in its docs ends in
+    `IOSFODNN7EXAMPLE`). Only the suffix counts: a key that merely contains `EXAMPLE` is reported."""
     return value.endswith("EXAMPLE")
 
 
