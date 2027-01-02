@@ -4,7 +4,7 @@
  *
  * Edge Capabilities:
  * - Inbound Webhook Router with HMAC-SHA256 signature verification & anti-replay
- * - Inbound Mailhook parser converting email triggers to Inbound Telemetry Payloads (LIV)
+ * - Inbound Mailhook parser converting Svix-signed Resend `email.received` events to Inbound Telemetry Payloads (LIV)
  * - Autonomous Multi-Agent DAG Execution Graph Dispatcher (26 Nodes)
  * - Cron Trigger Scheduled Task Handler for periodic log triage & compliance auditing
  * - High-speed edge status & security telemetry endpoints
@@ -36,6 +36,13 @@ export interface Env extends LeadEnv {
    * comma-separated values are accepted during rotation. While unset or blank the route fails closed with 503.
    */
   VAPI_WEBHOOK_SECRET?: string;
+  /**
+   * Svix signing secret (`whsec_…`) of the Resend webhook that delivers `email.received` events to
+   * POST /api/v1/mailhooks/inbound. Copy it from the webhook in the Resend dashboard and set it with
+   * `npx wrangler secret put RESEND_INBOUND_WEBHOOK_SECRET`; "new,old" is accepted while rotating the
+   * signing secret. While unset, blank or not a valid `whsec_` value the route fails closed with 503.
+   */
+  RESEND_INBOUND_WEBHOOK_SECRET?: string;
   PQC_HARDENING_ENABLED?: string;
 }
 
@@ -872,6 +879,118 @@ async function verifyVapiSecret(secrets: string[], headers: Headers): Promise<Ve
   return { valid: false, reason: "Vapi secret mismatch" };
 }
 
+const SVIX_SECRET_PREFIX = "whsec_";
+const SVIX_SIGNATURE_BYTES = 32;
+
+/**
+ * Decodes a Svix signing secret into HMAC key bytes: `whsec_` followed by base64, with the prefix
+ * optional as in the official svix and standardwebhooks libraries. Returns null for anything that is
+ * not strict, padded base64 or that decodes to nothing.
+ */
+function decodeSvixSecret(secret: string): Uint8Array | null {
+  const encoded = secret.startsWith(SVIX_SECRET_PREFIX) ? secret.slice(SVIX_SECRET_PREFIX.length) : secret;
+  const key = base64ToBytes(encoded);
+  return key && key.byteLength > 0 ? key : null;
+}
+
+type SvixHeaders = { ok: true; id: string; timestamp: number; signatures: Uint8Array[] };
+
+/**
+ * Reads the Svix headers Resend signs webhooks with, before the body is read: `svix-id`,
+ * `svix-timestamp` and `svix-signature`, falling back to the unbranded Standard Webhooks `webhook-*`
+ * names as the official svix library does. The timestamp must be plain digits within the ±300 s replay
+ * window (Svix's own tolerance is five minutes). `svix-signature` is a space-separated list of
+ * `<version>,<base64>` entries; only `v1` entries that decode to 32 bytes count, and at most four are tried.
+ */
+function readSvixHeaders(headers: Headers): SvixHeaders | { ok: false; reason: string } {
+  const id = headers.get("svix-id") ?? headers.get("webhook-id");
+  const rawTimestamp = headers.get("svix-timestamp") ?? headers.get("webhook-timestamp");
+  const rawSignature = headers.get("svix-signature") ?? headers.get("webhook-signature");
+  if (!id || !rawTimestamp || !rawSignature) {
+    return { ok: false, reason: "Missing svix-id, svix-timestamp or svix-signature header" };
+  }
+  if (!UNIX_TIMESTAMP_PATTERN.test(rawTimestamp)) {
+    return { ok: false, reason: "Malformed svix-timestamp header. Expected {unix_seconds}" };
+  }
+  const timestamp = Number(rawTimestamp);
+  const drift = Math.abs(Math.floor(Date.now() / 1000) - timestamp);
+  if (drift > WEBHOOK_SIGNATURE_TOLERANCE_SECONDS) {
+    return { ok: false, reason: `Timestamp outside tolerance (drift: ${drift}s > ${WEBHOOK_SIGNATURE_TOLERANCE_SECONDS}s)` };
+  }
+
+  const signatures: Uint8Array[] = [];
+  for (const entry of rawSignature.split(/\s+/)) {
+    const sep = entry.indexOf(",");
+    if (sep <= 0 || entry.slice(0, sep) !== "v1") continue;
+    const signature = base64ToBytes(entry.slice(sep + 1));
+    if (signature && signature.byteLength === SVIX_SIGNATURE_BYTES) signatures.push(signature);
+    if (signatures.length === WEBHOOK_MAX_SIGNATURE_CANDIDATES) break;
+  }
+  if (signatures.length === 0) {
+    return { ok: false, reason: "Malformed svix-signature header. Expected v1,{base64_hmac_sha256}" };
+  }
+  return { ok: true, id, timestamp, signatures };
+}
+
+/**
+ * Verifies a Svix signature: base64 HMAC-SHA256, keyed with the decoded signing secret, over
+ * `<svix-id>.<svix-timestamp>.<raw body bytes>`. Each signature is checked with crypto.subtle.verify,
+ * which is constant-time, against every rotation candidate.
+ */
+async function verifySvixSignature(keys: Uint8Array[], svix: SvixHeaders, payload: Uint8Array): Promise<VerificationResult> {
+  const prefix = new TextEncoder().encode(`${svix.id}.${svix.timestamp}.`);
+  const signedContent = new Uint8Array(prefix.byteLength + payload.byteLength);
+  signedContent.set(prefix);
+  signedContent.set(payload, prefix.byteLength);
+  for (const keyBytes of keys) {
+    const key = await crypto.subtle.importKey("raw", keyBytes, { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+    for (const signature of svix.signatures) {
+      if (await crypto.subtle.verify("HMAC", key, signature, signedContent)) return { valid: true };
+    }
+  }
+  return { valid: false, reason: "Svix signature mismatch" };
+}
+
+/** RFC 5322 caps a header line at 998 characters; longer subjects are cut there. */
+const MAIL_SUBJECT_MAX_CHARS = 998;
+
+type ResendEvent =
+  | { kind: "received"; emailId: string; from: string; to: string[]; subject: string }
+  | { kind: "ignored"; type: string }
+  | { kind: "invalid"; reason: string };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * Reads a verified Resend webhook event. An `email.received` event carries the envelope and subject
+ * only: Resend leaves the body out of webhooks, to be fetched by `email_id` from its Received Emails
+ * API. Other event types are acknowledged without routing, so a webhook subscribed to more events than
+ * `email.received` is not retried.
+ */
+function readResendEvent(rawBody: string): ResendEvent {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawBody);
+  } catch {
+    return { kind: "invalid", reason: "body is not JSON" };
+  }
+  if (!isRecord(parsed)) return { kind: "invalid", reason: "body is not a JSON object" };
+  const type = parsed.type;
+  if (typeof type !== "string" || type === "") return { kind: "invalid", reason: "type missing" };
+  if (type !== "email.received") return { kind: "ignored", type };
+
+  const data = parsed.data;
+  if (!isRecord(data)) return { kind: "invalid", reason: "data missing" };
+  const { email_id: emailId, from, to, subject } = data;
+  if (typeof emailId !== "string" || emailId === "") return { kind: "invalid", reason: "data.email_id missing" };
+  if (typeof from !== "string" || from === "") return { kind: "invalid", reason: "data.from missing" };
+  if (typeof subject !== "string") return { kind: "invalid", reason: "data.subject missing" };
+  const recipients = Array.isArray(to) ? to.filter((r): r is string => typeof r === "string") : [];
+  return { kind: "received", emailId, from, to: recipients, subject: subject.slice(0, MAIL_SUBJECT_MAX_CHARS) };
+}
+
 /**
  * Verifies `X-PipeFish-Signature: t=<unix_seconds>,v1=<hex HMAC-SHA256>` over
  * `"<t>.<raw_body>"`. Strict by design: `t` must appear once as plain digits, each
@@ -1158,78 +1277,121 @@ export default {
       }, 202);
     }
 
-    // 6. Inbound Mailhook Handler (/api/v1/mailhooks/inbound)
+    // 6. Inbound Mailhook Handler (/api/v1/mailhooks/inbound): Resend `email.received` webhooks.
+    // Fails closed: 503 while RESEND_INBOUND_WEBHOOK_SECRET is unset, 401 unless the Svix signature
+    // verifies. Headers and the replay window are checked before the body is read.
     if (url.pathname === "/api/v1/mailhooks/inbound" && request.method === "POST") {
-      try {
-        const mailData = await request.json() as Record<string, unknown>;
-        const fromEmail = String(mailData.from || mailData.sender || "unknown@client.org");
-        const subject = String(mailData.subject || "No Subject");
-        const bodyText = String(mailData.text || mailData.body || mailData.html || "");
-        const mailId = `mail_${crypto.randomUUID().slice(0, 12)}`;
-
-        let targetKey = "receptionist";
-        const lowerText = (subject + " " + bodyText).toLowerCase();
-        if (lowerText.includes("invoice") || lowerText.includes("wire") || lowerText.includes("payment") || lowerText.includes("reconciliation") || lowerText.includes("finops") || lowerText.includes("spend")) {
-          targetKey = "finops";
-        } else if (lowerText.includes("contract") || lowerText.includes("nda") || lowerText.includes("sow") || lowerText.includes("compliance") || lowerText.includes("legal")) {
-          targetKey = "contractintel";
-        } else if (lowerText.includes("bug") || lowerText.includes("error") || lowerText.includes("exception") || lowerText.includes("corruption")) {
-          targetKey = "errorcorr";
-        } else if (lowerText.includes("missed call") || lowerText.includes("no answer") || lowerText.includes("voicemail") || lowerText.includes("call back") || lowerText.includes("text back")) {
-          targetKey = "missedcalltextback";
-        } else if (lowerText.includes("demo") || lowerText.includes("pricing") || lowerText.includes("sales") || lowerText.includes("lead") || lowerText.includes("proposal")) {
-          targetKey = "sales";
-        } else if (lowerText.includes("latency") || lowerText.includes("bgp") || lowerText.includes("sd-wan") || lowerText.includes("packet loss") || lowerText.includes("route")) {
-          targetKey = "trafficrouter";
-        } else if (lowerText.includes("sec") || lowerText.includes("10-k") || lowerText.includes("research") || lowerText.includes("audit")) {
-          targetKey = "analytics";
-        } else if (lowerText.includes("log") || lowerText.includes("kubernetes") || lowerText.includes("pod") || lowerText.includes("crashloop")) {
-          targetKey = "logtriage";
-        } else if (lowerText.includes("sap") || lowerText.includes("erp") || lowerText.includes("odata") || lowerText.includes("inventory")) {
-          targetKey = "erp";
-        } else if (lowerText.includes("cve") || lowerText.includes("vulnerability") || lowerText.includes("code scan") || lowerText.includes("ast")) {
-          targetKey = "codescan";
-        } else if (lowerText.includes("prompt") || lowerText.includes("llm") || lowerText.includes("eval") || lowerText.includes("drift") || lowerText.includes("benchmark")) {
-          targetKey = "llmops";
-        }
-
-        const livEnvelope = {
-          liv_version: "1.2.0",
-          payload_id: crypto.randomUUID(),
-          timestamp_utc: new Date().toISOString(),
-          source: {
-            origin: "voice_inbound | mailhook",
-            channel: "email",
-            session_id: mailId,
-            client_ref: fromEmail,
-          },
-          classification: {
-            domain: AGENT_CATALOG[targetKey].domain,
-            priority: lowerText.includes("urgent") ? "P0" : "P1",
-            intent: subject,
-          },
-          target_agent: targetKey,
-          content: {
-            subject,
-            from: fromEmail,
-            body_preview: bodyText.slice(0, 300),
-          },
-          pqc_attestation: {
-            status: "VALIDATED",
-            zero_data_retention_enclave: true,
-          },
-        };
-
-        return jsonResponse({
-          status: "ROUTED",
-          mail_id: mailId,
-          assigned_agent: AGENT_CATALOG[targetKey].name,
-          liv_envelope: livEnvelope,
-        }, 200);
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : "Invalid mailhook payload";
-        return jsonResponse({ error: "Failed to parse mailhook payload", details: msg }, 400);
+      const requestRef = request.headers.get("cf-ray") ?? crypto.randomUUID();
+      const configured = parseSecretList(env.RESEND_INBOUND_WEBHOOK_SECRET);
+      if (configured.length === 0) {
+        return webhookSecretUnconfigured("resend", url.pathname, requestRef, "RESEND_INBOUND_WEBHOOK_SECRET");
       }
+      const keys = configured.map(decodeSvixSecret).filter((key): key is Uint8Array => key !== null);
+      if (keys.length < configured.length) {
+        logEvent("error", "webhook.secret_malformed", {
+          provider: "resend",
+          path: url.pathname,
+          request_ref: requestRef,
+          malformed: configured.length - keys.length,
+          configured: configured.length,
+          remediation: "Copy the whsec_ signing secret from the Resend webhook and set it with `npx wrangler secret put RESEND_INBOUND_WEBHOOK_SECRET`.",
+        });
+      }
+      if (keys.length === 0) {
+        return webhookSecretUnconfigured("resend", url.pathname, requestRef, "RESEND_INBOUND_WEBHOOK_SECRET");
+      }
+
+      const svix = readSvixHeaders(request.headers);
+      if (!svix.ok) {
+        return webhookUnauthorized("resend", url.pathname, requestRef, svix.reason);
+      }
+      // Verify the bytes as received; parse a decoded copy.
+      const rawBytes = new Uint8Array(await request.arrayBuffer());
+      const verification = await verifySvixSignature(keys, svix, rawBytes);
+      if (!verification.valid) {
+        return webhookUnauthorized("resend", url.pathname, requestRef, verification.reason);
+      }
+
+      const event = readResendEvent(new TextDecoder().decode(rawBytes));
+      if (event.kind === "invalid") {
+        return webhookPayloadRejected("resend", url.pathname, requestRef, "Invalid mailhook payload", event.reason);
+      }
+      if (event.kind === "ignored") {
+        const eventType = event.type.slice(0, 64);
+        logEvent("info", "mailhook.event_ignored", { provider: "resend", path: url.pathname, request_ref: requestRef, event_type: eventType });
+        return jsonResponse({ status: "IGNORED", event_type: eventType }, 200);
+      }
+
+      const fromEmail = event.from;
+      const subject = event.subject || "No Subject";
+      const mailId = `mail_${crypto.randomUUID().slice(0, 12)}`;
+
+      let targetKey = "receptionist";
+      // Resend webhooks carry no body, so routing keys on the subject alone.
+      const lowerText = subject.toLowerCase();
+      if (lowerText.includes("invoice") || lowerText.includes("wire") || lowerText.includes("payment") || lowerText.includes("reconciliation") || lowerText.includes("finops") || lowerText.includes("spend")) {
+        targetKey = "finops";
+      } else if (lowerText.includes("contract") || lowerText.includes("nda") || lowerText.includes("sow") || lowerText.includes("compliance") || lowerText.includes("legal")) {
+        targetKey = "contractintel";
+      } else if (lowerText.includes("bug") || lowerText.includes("error") || lowerText.includes("exception") || lowerText.includes("corruption")) {
+        targetKey = "errorcorr";
+      } else if (lowerText.includes("missed call") || lowerText.includes("no answer") || lowerText.includes("voicemail") || lowerText.includes("call back") || lowerText.includes("text back")) {
+        targetKey = "missedcalltextback";
+      } else if (lowerText.includes("demo") || lowerText.includes("pricing") || lowerText.includes("sales") || lowerText.includes("lead") || lowerText.includes("proposal")) {
+        targetKey = "sales";
+      } else if (lowerText.includes("latency") || lowerText.includes("bgp") || lowerText.includes("sd-wan") || lowerText.includes("packet loss") || lowerText.includes("route")) {
+        targetKey = "trafficrouter";
+      } else if (lowerText.includes("sec") || lowerText.includes("10-k") || lowerText.includes("research") || lowerText.includes("audit")) {
+        targetKey = "analytics";
+      } else if (lowerText.includes("log") || lowerText.includes("kubernetes") || lowerText.includes("pod") || lowerText.includes("crashloop")) {
+        targetKey = "logtriage";
+      } else if (lowerText.includes("sap") || lowerText.includes("erp") || lowerText.includes("odata") || lowerText.includes("inventory")) {
+        targetKey = "erp";
+      } else if (lowerText.includes("cve") || lowerText.includes("vulnerability") || lowerText.includes("code scan") || lowerText.includes("ast")) {
+        targetKey = "codescan";
+      } else if (lowerText.includes("prompt") || lowerText.includes("llm") || lowerText.includes("eval") || lowerText.includes("drift") || lowerText.includes("benchmark")) {
+        targetKey = "llmops";
+      }
+
+      const livEnvelope = {
+        liv_version: "1.2.0",
+        payload_id: crypto.randomUUID(),
+        timestamp_utc: new Date().toISOString(),
+        source: {
+          origin: "mailhook",
+          channel: "email",
+          provider: "resend",
+          provider_email_id: event.emailId,
+          session_id: mailId,
+          client_ref: fromEmail,
+        },
+        classification: {
+          domain: AGENT_CATALOG[targetKey].domain,
+          priority: lowerText.includes("urgent") ? "P0" : "P1",
+          intent: subject,
+        },
+        target_agent: targetKey,
+        content: {
+          subject,
+          from: fromEmail,
+          to: event.to,
+        },
+        pqc_attestation: {
+          status: "VALIDATED",
+          zero_data_retention_enclave: true,
+        },
+        security_attestation: {
+          verified: true,
+          scheme: "svix-hmac-sha256",
+        },
+      };
+
+      return jsonResponse({
+        status: "ROUTED",
+        mail_id: mailId,
+        assigned_agent: AGENT_CATALOG[targetKey].name,
+        liv_envelope: livEnvelope,
+      }, 200);
     }
 
     // 7. Graph Scenarios Listing API (/api/v1/graphs)

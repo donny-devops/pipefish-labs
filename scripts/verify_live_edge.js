@@ -2,7 +2,7 @@
 /**
  * PipeFish Labs - Live Edge Verification Script (Node.js)
  *
- * Verifies all 9 live production edge endpoints at https://pipefishlabs.io.
+ * Verifies all 10 live production edge endpoints at https://pipefishlabs.io.
  * Pure Node.js using native fetch.
  */
 
@@ -11,9 +11,10 @@ import crypto from 'node:crypto';
 const base = 'https://pipefishlabs.io';
 
 /**
- * Voice webhooks fail closed. With TWILIO_AUTH_TOKEN / VAPI_WEBHOOK_SECRET exported locally the
- * script signs its requests and expects 200; without them it expects the unsigned request to be
- * rejected (401, or 503 while the Worker secret is unset).
+ * Voice webhooks and the mailhook fail closed. With TWILIO_AUTH_TOKEN / VAPI_WEBHOOK_SECRET /
+ * RESEND_INBOUND_WEBHOOK_SECRET exported locally the script signs its requests and expects 200;
+ * without them it expects the unsigned request to be rejected (401, or 503 while the Worker secret
+ * is unset).
  */
 const firstSecret = (raw) => (raw ?? '').split(',').map((s) => s.trim()).find(Boolean);
 
@@ -23,6 +24,17 @@ function twilioSignature(authToken, url, params) {
     .sort()
     .reduce((acc, key) => acc + [...new Set(params.getAll(key))].sort().map((v) => key + v).join(''), url);
   return crypto.createHmac('sha1', authToken).update(Buffer.from(data, 'utf-8')).digest('base64');
+}
+
+/**
+ * Svix signature (Resend webhooks): base64 HMAC-SHA256(base64-decoded whsec_ secret, "<id>.<ts>.<body>").
+ * Signs bytes, as the Worker verifies request.arrayBuffer(): a Buffer body is used as-is, a string as UTF-8.
+ */
+function svixSignature(secret, id, timestamp, body) {
+  const key = Buffer.from(secret.replace(/^whsec_/, ''), 'base64');
+  const bodyBytes = Buffer.isBuffer(body) ? body : Buffer.from(body, 'utf8');
+  const signedContent = Buffer.concat([Buffer.from(`${id}.${timestamp}.`, 'utf8'), bodyBytes]);
+  return `v1,${crypto.createHmac('sha256', key).update(signedContent).digest('base64')}`;
 }
 
 async function expectFailClosed(label, res) {
@@ -147,7 +159,44 @@ export async function testEndpoints() {
     `[PASS] 9. POST /api/v1/chaos/inject           -> HTTP ${res9.status} (Fault: ${chaosInject.fault_type}, Failover: ${chaosInject.ebpf_reroute.failover_latency_ms}ms, Status: ${chaosInject.mesh_status})`
   );
 
-  console.log('\nALL 9 LIVE PRODUCTION EDGE ENDPOINTS VERIFIED SUCCESSFULLY!');
+  // 10. Resend Inbound Mailhook (Svix signature)
+  const mailPayload = JSON.stringify({
+    type: 'email.received',
+    created_at: new Date().toISOString(),
+    data: {
+      email_id: crypto.randomUUID(),
+      created_at: new Date().toISOString(),
+      from: 'Edge Verifier <verifier@pipefishlabs.io>',
+      to: ['support-inbound@pipefishlabs.io'],
+      bcc: [],
+      cc: [],
+      received_for: ['support-inbound@pipefishlabs.io'],
+      message_id: `<${crypto.randomUUID()}@pipefishlabs.io>`,
+      subject: 'Edge verification: pricing question',
+      attachments: [],
+    },
+  });
+  const resendSecret = firstSecret(process.env.RESEND_INBOUND_WEBHOOK_SECRET);
+  const mailHeaders = { 'Content-Type': 'application/json', 'User-Agent': 'PipeFishVerifier/1.0' };
+  if (resendSecret) {
+    const msgId = `msg_${crypto.randomUUID().replaceAll('-', '')}`;
+    const timestamp = Math.floor(Date.now() / 1000);
+    mailHeaders['svix-id'] = msgId;
+    mailHeaders['svix-timestamp'] = String(timestamp);
+    mailHeaders['svix-signature'] = svixSignature(resendSecret, msgId, timestamp, mailPayload);
+  }
+  const res10 = await fetch(`${base}/api/v1/mailhooks/inbound`, { method: 'POST', headers: mailHeaders, body: mailPayload });
+  if (resendSecret) {
+    const mailResp = await res10.json();
+    if (res10.status !== 200) throw new Error(`10. Expected 200, got ${res10.status}`);
+    if (mailResp.status !== 'ROUTED') throw new Error(`10. Expected ROUTED, got ${mailResp.status}`);
+    console.log(`[PASS] 10. POST /api/v1/mailhooks/inbound     -> HTTP ${res10.status} (signed; Status: ${mailResp.status}, Agent: ${mailResp.liv_envelope.target_agent})`);
+  } else {
+    const outcome = await expectFailClosed('10.', res10);
+    console.log(`[PASS] 10. POST /api/v1/mailhooks/inbound     -> HTTP ${res10.status} (fail-closed: ${outcome}; export RESEND_INBOUND_WEBHOOK_SECRET to test the signed path)`);
+  }
+
+  console.log('\nALL 10 LIVE PRODUCTION EDGE ENDPOINTS VERIFIED SUCCESSFULLY!');
 }
 
 if (process.argv[1] && process.argv[1].endsWith('verify_live_edge.js')) {
