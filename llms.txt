@@ -4,7 +4,7 @@
 
 ## Core Offerings
 
-- [Services & Pricing](https://pipefishlabs.io/services-solutions/): Capture (AI receptionist and missed-call text-back), Recover (estimate follow-up and dormant-customer reactivation) and Control (operations approval desk). Plans: Capture $499/mo, Capture + Recover $899/mo, Operations $1,499/mo, each plus a one-time setup fee; Custom from $2,500/mo after a $750 paid discovery. Advanced and custom catalog with starting prices.
+- [Services & Pricing](https://pipefishlabs.io/services-solutions/): Capture (AI receptionist and missed-call text-back), Recover (estimate follow-up and dormant-customer reactivation) and Control (operations approval desk). Plans: Capture $499/mo, Capture + Recover $999/mo, Operations $1,499/mo, each plus a one-time setup fee; Custom from $2,500/mo after a $750 paid discovery. Advanced and custom catalog with starting prices.
 - [Live Interactive Simulator](https://pipefishlabs.io/demo/): Interactive 8-node agent chain execution graph demonstrating real-time HMAC-signed state handoffs.
 - [Case Studies & Results](https://pipefishlabs.io/case-studies-results/): Documented ROI including 78% reduction in order fulfillment delays for global logistics networks.
 - [Benefits & Testimonials](https://pipefishlabs.io/benefits-testimonials/): Client verification metrics (Angela L. CFO HonuEco, Michael J. CEO Lubrexx, John S. CEO Omnium International).
