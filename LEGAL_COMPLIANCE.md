@@ -14,10 +14,10 @@ PipeFish Labs multi-agent systems are engineered to satisfy **High-Risk AI Syste
 
 ---
 
-## 2. SOC 2 Type II Security & Audit Controls
+## 2. Controls Modeled on SOC 2 Trust Services Criteria (not audited)
 - **CC6.1 (Logical Access Controls)**: All agent operations authenticate via mTLS and temporary HashiCorp Vault tokens (TTL <= 300s).
 - **CC6.3 (Least Privilege Tool Scoping)**: Model Context Protocol (MCP) servers restrict agent capabilities exclusively to authorized subroutines.
-- **CC7.2 (Intrusion Detection)**: Real-time Falco rules and Zeek protocol analysis inspecting 100% of inter-node network traffic.
+- **CC7.2 (Intrusion Detection)**: Falco and Zeek rule sets are authored but not deployed.
 
 ---
 
