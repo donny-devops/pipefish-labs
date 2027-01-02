@@ -147,42 +147,42 @@ SCENARIOS_DATA = {
     },
     "finops": {
         "category": "finance",
-        "icon": "💳",
+        "icon": "💰",
         "badge": "Finance & Legal",
-        "friendlyName": "Cloud & AI Token Spend Optimizer",
+        "friendlyName": "Multi-Cloud FinOps & Token Spend Optimization",
         "techName": "FinTech Ops Agent",
-        "friendlyProblem": "Cloud computing and AI token costs are surging unpredictably across multiple teams.",
-        "friendlyGoal": "Monitor per-second GPU and token spend, detect budget surges, enforce spend limits, and cut wasted compute.",
-        "friendlyTakeaway": "Companies waste up to 30% of their cloud budget on oversized servers. FinOps agent chains keep AI spending tightly controlled automatically.",
+        "friendlyProblem": "Runaway LLM token spend across multi-cloud infrastructure threatens monthly margins.",
+        "friendlyGoal": "Ingest real-time token telemetry across AWS, GCP, and Azure, right-size frontier models, enforce hard spend quotas, and reconcile departmental chargebacks.",
+        "friendlyTakeaway": "Automated FinOps agents eliminate cloud overages before they occur, slashing token costs by up to 40% with zero downtime.",
         "nodes": [
-            {"name": "Token Cost Tracker", "friendlyTitle": "📊 1. Track Live Token Usage", "friendlyDesc": "Monitors exact AI token consumption and cloud compute costs down to the penny.", "tools": "📈 Real-Time Cost Tracker"},
-            {"name": "Cloud Allocator", "friendlyTitle": "☁️ 2. Allocate Cloud Spend", "friendlyDesc": "Attributes AWS, GCP, and Azure server costs to specific teams and projects.", "tools": "🏢 Multi-Cloud Cost Allocator"},
-            {"name": "Unit Economics", "friendlyTitle": "💡 3. Calculate ROI per Task", "friendlyDesc": "Calculates the exact return on investment for each AI model and task.", "tools": "🧠 Unit Economics Engine"},
-            {"name": "Server Rightsizer", "friendlyTitle": "📉 4. Rightsize Servers", "friendlyDesc": "Recommends switching idle large servers to smaller, faster, cheaper alternatives.", "tools": "⚙️ Compute Rightsizer"},
-            {"name": "Spend Cap Enforcer", "friendlyTitle": "🛑 5. Enforce Budget Caps", "friendlyDesc": "Applies automated spending limits to prevent runaway cloud bills before they happen.", "tools": "🛡️ Spend Cap Enforcer"},
-            {"name": "Anomaly Detector", "friendlyTitle": "🚨 6. Detect Cost Surges", "friendlyDesc": "Flags unusual spending spikes instantly using kernel metrics.", "tools": "⚠️ Anomaly Detector"},
-            {"name": "ERP Ledger Bridge", "friendlyTitle": "📑 7. Sync Financial Ledger", "friendlyDesc": "Posts organized cost breakdowns directly into company accounting software.", "tools": "🏢 ERP / Ledger Bridge"},
-            {"name": "FinOps Attestation", "friendlyTitle": "✅ 8. Verify Cost Reductions", "friendlyDesc": "Certifies that 28% in cloud costs was saved and logs the audit trail.", "tools": "📋 FinOps Attestation"}
+            {"name": "Billing Ingestion", "friendlyTitle": "📊 1. Ingest Multi-Cloud Billing Streams", "friendlyDesc": "Aggregates real-time cost telemetry from AWS, GCP, and Azure simultaneously.", "tools": "☁️ Cloud Billing API"},
+            {"name": "Cost Normalizer", "friendlyTitle": "🔄 2. Normalize Currency & Usage", "friendlyDesc": "Normalizes disparate usage formats into unified JSON cost metrics.", "tools": "⚙️ OpenCost Prometheus"},
+            {"name": "Model Rightsizer", "friendlyTitle": "🎯 3. Calculate Model Rightsizing", "friendlyDesc": "Evaluates task complexity and recommends smaller, cost-effective frontier models.", "tools": "🧠 Unit Economics AI"},
+            {"name": "Spend Quota Enforcer", "friendlyTitle": "🛑 4. Enforce Departmental Budgets", "friendlyDesc": "Applies automated circuit breakers before monthly spend caps are breached.", "tools": "🔒 Vault Quota Leases"},
+            {"name": "Anomaly Detector", "friendlyTitle": "⚠️ 5. Detect Sudden Spending Surges", "friendlyDesc": "Identifies abnormal query volume spikes and flags potential runaway loops.", "tools": "📈 Statistical Profiler"},
+            {"name": "ERP Chargeback", "friendlyTitle": "💼 6. Allocate Departmental Costs", "friendlyDesc": "Generates immutable chargeback logs directly mapped to cost center IDs.", "tools": "🗄️ ERP Reconciliation"},
+            {"name": "Financial Ledger", "friendlyTitle": "📋 7. Post Double-Entry Journal Records", "friendlyDesc": "Posts verified balance records to corporate accounting systems.", "tools": "📜 Financial Ledger Bridge"},
+            {"name": "FinOps Certificate", "friendlyTitle": "🛡️ 8. Seal Audit-Ready Efficiency Proof", "friendlyDesc": "Generates cryptographic proof of compliance with FinOps governance mandates.", "tools": "🔒 PQC Signed Receipt"}
         ]
     },
     "contractintel": {
         "category": "finance",
-        "icon": "⚖️",
+        "icon": "📜",
         "badge": "Finance & Legal",
-        "friendlyName": "Instant Legal Contract Review & Risk Scoring",
+        "friendlyName": "Autonomous Contract Intelligence & Compliance Redlining",
         "techName": "Contract Intelligence Agent",
-        "friendlyProblem": "A 45-page enterprise contract needs urgent review for hidden liability risks and compliance traps.",
-        "friendlyGoal": "Parse contract clauses, flag high-risk terms, check GDPR/HIPAA compliance, track renewal dates, and draft redlines.",
-        "friendlyTakeaway": "Legal reviews that take lawyers 3 days can be analyzed, risk-scored, and redlined in 3 seconds by specialized agent chains.",
+        "friendlyProblem": "Vendor Master Services Agreements and DPAs take weeks for legal teams to manually review and redline.",
+        "friendlyGoal": "Parse legal contracts into structured clause registries, classify regulatory risk, flag uncapped liabilities, extract milestone deadlines, and generate protective redlines.",
+        "friendlyTakeaway": "Automated contract intelligence accelerates turnaround from weeks to seconds while eliminating hidden liability exposures.",
         "nodes": [
-            {"name": "Legal OCR Parser", "friendlyTitle": "📄 1. Read Legal Document", "friendlyDesc": "Extracts all text, clauses, and tables from PDFs, scanned documents, and Word files.", "tools": "👁️ Multimodal OCR Parser"},
-            {"name": "Clause Classifier", "friendlyTitle": "🏷️ 2. Classify Every Clause", "friendlyDesc": "Categorizes confidentiality, indemnification, payment terms, and termination rights.", "tools": "📚 Legal Clause Taxonomy"},
-            {"name": "Regulatory Auditor", "friendlyTitle": "🛡️ 3. Check Privacy Laws", "friendlyDesc": "Verifies compliance against GDPR, HIPAA, and SOC 2 data protection standards.", "tools": "⚖️ Regulatory Auditor"},
-            {"name": "Risk Matrix", "friendlyTitle": "⚠️ 4. Score Liability Risks", "friendlyDesc": "Flags unlimited liability clauses and high-risk penalty terms with a warning score.", "tools": "🎯 Risk Scoring Matrix"},
-            {"name": "Deadline Extractor", "friendlyTitle": "📅 5. Extract Key Deadlines", "friendlyDesc": "Pulls out auto-renewal dates, cancellation windows, and milestone deadlines.", "tools": "📆 Deadline Extractor"},
-            {"name": "Redline AI", "friendlyTitle": "✍️ 6. Draft Redline Revisions", "friendlyDesc": "Generates protective clause amendments ready for executive approval.", "tools": "✨ Redline Clause AI"},
-            {"name": "PQC Seal", "friendlyTitle": "🔐 7. Seal Document Proof", "friendlyDesc": "Applies post-quantum cryptographic hashing to protect document authenticity.", "tools": "🔒 ML-KEM Cryptographic Seal"},
-            {"name": "Executive Registry", "friendlyTitle": "📋 8. Deliver Executive Summary", "friendlyDesc": "Publishes a 1-page executive summary with key recommendations and risk findings.", "tools": "📊 Structured Registry"}
+            {"name": "Document Ingestion", "friendlyTitle": "📄 1. Parse Legal PDF & DOCX Files", "friendlyDesc": "Converts unstructured legal agreements into standardized JSON ASTs.", "tools": "📑 Multimodal OCR"},
+            {"name": "Clause Extractor", "friendlyTitle": "🔍 2. Extract Key Contract Clauses", "friendlyDesc": "Identifies indemnification, limitation of liability, and governing law sections.", "tools": "🧠 Legal Clause Classifier"},
+            {"name": "Regulatory Auditor", "friendlyTitle": "⚖️ 3. Audit Regulatory Frameworks", "friendlyDesc": "Verifies compliance against GDPR, HIPAA, SOC 2, and CCPA standards.", "tools": "🛡️ Compliance Engine"},
+            {"name": "Risk Scorer", "friendlyTitle": "⚠️ 4. Score Liability Exposures", "friendlyDesc": "Flags uncapped indemnification and high-risk terms with P0-P3 severity tags.", "tools": "📊 Risk Matrix Engine"},
+            {"name": "Deadline Tracker", "friendlyTitle": "📅 5. Map Milestones & Renewal Dates", "friendlyDesc": "Extracts auto-renewal dates and syncs them to executive calendars.", "tools": "📆 Calendar & CLM Bridge"},
+            {"name": "Redline Generator", "friendlyTitle": "✏️ 6. Generate Protective Redlines", "friendlyDesc": "Drafts customized compromise language protecting enterprise interests.", "tools": "📝 Redline Synthesizer"},
+            {"name": "CLM Synchronization", "friendlyTitle": "💼 7. Sync with DocuSign & CLM", "friendlyDesc": "Publishes redlines and approval packages to enterprise contract repositories.", "tools": "☁️ DocuSign CLM API"},
+            {"name": "Cryptographic Seal", "friendlyTitle": "🔒 8. Apply PQC Cryptographic Seal", "friendlyDesc": "Seals verified document state using NIST ML-KEM-768 quantum-safe signatures.", "tools": "🛡️ NIST FIPS 203 Seal"}
         ]
     },
     "observability": {
@@ -483,46 +483,6 @@ SCENARIOS_DATA = {
             {"name": "GC Defragmenter", "friendlyTitle": "🧹 6. Defragment Runtime Memory", "friendlyDesc": "Triggers concurrent garbage collection to free 6.2 GB RAM.", "tools": "⚙️ JVM / Go GC Tuner"},
             {"name": "Envoy Pool Tuner", "friendlyTitle": "🌐 7. Optimize Connection Pools", "friendlyDesc": "Expands connection pools on edge proxies to eliminate TCP handshakes.", "tools": "🔧 Envoy Proxy API"},
             {"name": "Tuning Certificate", "friendlyTitle": "✅ 8. Issue System Performance Seal", "friendlyDesc": "Certifies that average server latency dropped to 18ms.", "tools": "📜 Performance Seal"}
-        ]
-    },
-    "finops": {
-        "category": "finance",
-        "icon": "💰",
-        "badge": "Finance & Legal",
-        "friendlyName": "Multi-Cloud FinOps & Token Spend Optimization",
-        "techName": "FinTech Ops Agent",
-        "friendlyProblem": "Runaway LLM token spend across multi-cloud infrastructure threatens monthly margins.",
-        "friendlyGoal": "Ingest real-time token telemetry across AWS, GCP, and Azure, right-size frontier models, enforce hard spend quotas, and reconcile departmental chargebacks.",
-        "friendlyTakeaway": "Automated FinOps agents eliminate cloud overages before they occur, slashing token costs by up to 40% with zero downtime.",
-        "nodes": [
-            {"name": "Billing Ingestion", "friendlyTitle": "📊 1. Ingest Multi-Cloud Billing Streams", "friendlyDesc": "Aggregates real-time cost telemetry from AWS, GCP, and Azure simultaneously.", "tools": "☁️ Cloud Billing API"},
-            {"name": "Cost Normalizer", "friendlyTitle": "🔄 2. Normalize Currency & Usage", "friendlyDesc": "Normalizes disparate usage formats into unified JSON cost metrics.", "tools": "⚙️ OpenCost Prometheus"},
-            {"name": "Model Rightsizer", "friendlyTitle": "🎯 3. Calculate Model Rightsizing", "friendlyDesc": "Evaluates task complexity and recommends smaller, cost-effective frontier models.", "tools": "🧠 Unit Economics AI"},
-            {"name": "Spend Quota Enforcer", "friendlyTitle": "🛑 4. Enforce Departmental Budgets", "friendlyDesc": "Applies automated circuit breakers before monthly spend caps are breached.", "tools": "🔒 Vault Quota Leases"},
-            {"name": "Anomaly Detector", "friendlyTitle": "⚠️ 5. Detect Sudden Spending Surges", "friendlyDesc": "Identifies abnormal query volume spikes and flags potential runaway loops.", "tools": "📈 Statistical Profiler"},
-            {"name": "ERP Chargeback", "friendlyTitle": "💼 6. Allocate Departmental Costs", "friendlyDesc": "Generates immutable chargeback logs directly mapped to cost center IDs.", "tools": "🗄️ ERP Reconciliation"},
-            {"name": "Financial Ledger", "friendlyTitle": "📋 7. Post Double-Entry Journal Records", "friendlyDesc": "Posts verified balance records to corporate accounting systems.", "tools": "📜 Financial Ledger Bridge"},
-            {"name": "FinOps Certificate", "friendlyTitle": "🛡️ 8. Seal Audit-Ready Efficiency Proof", "friendlyDesc": "Generates cryptographic proof of compliance with FinOps governance mandates.", "tools": "🔒 PQC Signed Receipt"}
-        ]
-    },
-    "contractintel": {
-        "category": "finance",
-        "icon": "📜",
-        "badge": "Finance & Legal",
-        "friendlyName": "Autonomous Contract Intelligence & Compliance Redlining",
-        "techName": "Contract Intelligence Agent",
-        "friendlyProblem": "Vendor Master Services Agreements and DPAs take weeks for legal teams to manually review and redline.",
-        "friendlyGoal": "Parse legal contracts into structured clause registries, classify regulatory risk, flag uncapped liabilities, extract milestone deadlines, and generate protective redlines.",
-        "friendlyTakeaway": "Automated contract intelligence accelerates turnaround from weeks to seconds while eliminating hidden liability exposures.",
-        "nodes": [
-            {"name": "Document Ingestion", "friendlyTitle": "📄 1. Parse Legal PDF & DOCX Files", "friendlyDesc": "Converts unstructured legal agreements into standardized JSON ASTs.", "tools": "📑 Multimodal OCR"},
-            {"name": "Clause Extractor", "friendlyTitle": "🔍 2. Extract Key Contract Clauses", "friendlyDesc": "Identifies indemnification, limitation of liability, and governing law sections.", "tools": "🧠 Legal Clause Classifier"},
-            {"name": "Regulatory Auditor", "friendlyTitle": "⚖️ 3. Audit Regulatory Frameworks", "friendlyDesc": "Verifies compliance against GDPR, HIPAA, SOC 2, and CCPA standards.", "tools": "🛡️ Compliance Engine"},
-            {"name": "Risk Scorer", "friendlyTitle": "⚠️ 4. Score Liability Exposures", "friendlyDesc": "Flags uncapped indemnification and high-risk terms with P0-P3 severity tags.", "tools": "📊 Risk Matrix Engine"},
-            {"name": "Deadline Tracker", "friendlyTitle": "📅 5. Map Milestones & Renewal Dates", "friendlyDesc": "Extracts auto-renewal dates and syncs them to executive calendars.", "tools": "📆 Calendar & CLM Bridge"},
-            {"name": "Redline Generator", "friendlyTitle": "✏️ 6. Generate Protective Redlines", "friendlyDesc": "Drafts customized compromise language protecting enterprise interests.", "tools": "📝 Redline Synthesizer"},
-            {"name": "CLM Synchronization", "friendlyTitle": "💼 7. Sync with DocuSign & CLM", "friendlyDesc": "Publishes redlines and approval packages to enterprise contract repositories.", "tools": "☁️ DocuSign CLM API"},
-            {"name": "Cryptographic Seal", "friendlyTitle": "🔒 8. Apply PQC Cryptographic Seal", "friendlyDesc": "Seals verified document state using NIST ML-KEM-768 quantum-safe signatures.", "tools": "🛡️ NIST FIPS 203 Seal"}
         ]
     },
     "missedcalltextback": {
