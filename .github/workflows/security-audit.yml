@@ -1,0 +1,55 @@
+name: Python & SDK Security Audit
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  schedule:
+    - cron: "0 7 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  security-audit:
+    name: pip-audit, bandit, npm audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Codebase
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v7
+        with:
+          node-version: 20
+
+      - name: Install package and audit tools
+        run: |
+          python -m pip install --upgrade pip
+          # Pin setuptools>=84.1.0 (fix carried from PR #33) so pip-audit does not flag the build backend.
+          python -m pip install --upgrade "setuptools>=84.1.0"
+          pip install -e ".[dev]"
+          pip install pip-audit bandit
+
+      - name: Run pip-audit
+        run: pip-audit --skip-editable --progress-spinner off
+
+      - name: Run bandit
+        run: bandit -r sdk security bots -ll
+
+      - name: Run npm audit (sdk)
+        working-directory: ./sdk
+        run: |
+          npm install --package-lock-only --ignore-scripts
+          npm audit --audit-level=high
