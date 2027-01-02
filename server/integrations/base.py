@@ -110,6 +110,11 @@ class BaseConnector:
             try:
                 delay = max(delay, float(retry_after))
             except ValueError:
+                # Intentional swallow: Retry-After is advisory and may
+                # legally be an HTTP-date instead of a number of seconds.
+                # An unparseable value just means "keep the computed
+                # exponential backoff" - it is never worth failing or
+                # delaying a retry over a malformed hint.
                 pass
         self._sleeper(delay)
 
