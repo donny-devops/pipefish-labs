@@ -1,32 +1,155 @@
-PIPEFISH LABS — ENTERPRISE POST-QUANTUM CRYPTOGRAPHY (PQC) MIGRATION BLUEPRINT
-=================================================================================
-Document Version: 2.4 | Classification: Technical Reference & Audit Guide
-Published: 2026 | Author: PipeFish Labs Cryptographic Infrastructure Practice
+# PIPE FISH LABS — ENTERPRISE RESOURCES & AUDIT TEMPLATES
+# Document: Post-Quantum Cryptography (PQC) Migration Blueprint
+# Version: 3.0 (Expanded - aligned to NIST FIPS 203 / 204 / 205 and CNSA 2.0 transition guidance)
+# Organization: PipeFish Labs (https://pipefishlabs.io)
+# License: Free Enterprise Resource (Distribution Allowed)
 
-EXECUTIVE OVERVIEW:
--------------------
-With NIST releasing official Post-Quantum Cryptography (PQC) standards—specifically FIPS 203 (ML-KEM for Key Encapsulation) and FIPS 204/205 (ML-DSA / SLH-DSA for Digital Signatures)—enterprises face an urgent mandate to transition legacy RSA/ECC primitives before quantum decryption capabilities mature.
+================================================================================
+POST-QUANTUM CRYPTOGRAPHY MIGRATION BLUEPRINT
+================================================================================
+EXECUTIVE OVERVIEW
+--------------------------------------------------------------------------------
+NIST has published the first post-quantum standards: FIPS 203 (ML-KEM, key
+encapsulation), FIPS 204 (ML-DSA, digital signatures), and FIPS 205 (SLH-DSA,
+hash-based signatures). Adversaries are already running harvest-now,
+decrypt-later collection against RSA/ECC-protected traffic, so any data whose
+secrecy must outlive the arrival of a cryptographically relevant quantum
+computer is at risk today, not on Q-Day. This blueprint sequences a migration
+that starts with inventory, moves through hybrid deployment, and ends with
+legacy algorithms switched off - in that order, because each phase depends on
+the evidence of the one before it.
 
-PHASE 1: CRYPTOGRAPHIC ASSET DISCOVERY & AUDIT
-- Inventory all TLS 1.3 endpoints, mTLS mesh certificates, and API gateway keys.
-- Map asymmetric dependencies: RSA-2048/4096, ECDSA (P-256/P-384), Ed25519.
-- Classify data longevity: Mark data requiring >5-year retention for immediate PQC migration.
+SECTION 1: CRYPTOGRAPHIC INVENTORY & CBOM
+--------------------------------------------------------------------------------
+[ ] 1.1 Scan source code, configuration, and infrastructure-as-code for all
+    asymmetric primitives: RSA, ECDSA (P-256 / P-384), EdDSA, DH / ECDH.
+[ ] 1.2 Inventory TLS endpoints, mTLS service-mesh certificates, VPN tunnels,
+    API gateway keys, SSH keys, and code-signing certificates.
+[ ] 1.3 Record every cryptographic dependency inside third-party libraries,
+    SDKs, HSMs, and managed cloud services (KMS, load balancers, CDN).
+[ ] 1.4 Emit a Cryptographic Bill of Materials (CBOM) per system: algorithm,
+    key size, location, owner, and the data each key protects.
+[ ] 1.5 Identify hard-coded or otherwise non-negotiable algorithm choices -
+    these become the long-pole items in the migration plan.
 
-PHASE 2: HYBRID KEM DEPLOYMENT (ML-KEM-768 + X25519)
-- Deploy hybrid key encapsulation combining classical ECDH (X25519) with NIST FIPS 203 ML-KEM-768.
-- Configure HashiCorp Vault secrets engines for dynamic ML-KEM key pair generation.
-- Enforce fallback negotiation parameters to maintain backward compatibility during rollout.
+SECTION 2: RISK CLASSIFICATION & PRIORITIZATION
+--------------------------------------------------------------------------------
+[ ] 2.1 Classify inventoried data by required secrecy lifetime. Anything that
+    must stay confidential for 5+ years is a harvest-now, decrypt-later
+    priority and migrates first.
+[ ] 2.2 Score each system on exposure (internet-facing vs internal), data
+    longevity, and migration difficulty; sequence the plan by that score.
+[ ] 2.3 Map systems to regulatory drivers that apply to you: CNSA 2.0
+    transition windows for national-security systems, NIST IR 8547 migration
+    guidance, and sector rules (PCI, HIPAA, SOX) where relevant.
+[ ] 2.4 Assign an accountable owner and a target window to every system in
+    the CBOM. Unowned cryptography does not migrate.
 
-PHASE 3: ZERO-DATA RETENTION (ZDR) ENCLAVE HARDENING
-- Enclose AI model execution nodes within AWS Nitro / Intel SGX confidential enclaves.
-- Implement ephemeral session key derivation using post-quantum mTLS handshakes.
-- Eliminate disk persistence for decrypted prompt/payload memory buffers.
+SECTION 3: HYBRID KEY ESTABLISHMENT (FIPS 203 / ML-KEM)
+--------------------------------------------------------------------------------
+[ ] 3.1 Deploy hybrid key establishment - classical X25519 combined with
+    ML-KEM-768 - for TLS 1.3 and mTLS, so connections are protected if either
+    component holds. Use ML-KEM-1024 where policy requires the higher
+    parameter set.
+[ ] 3.2 Extend hybrid coverage beyond the web tier: service mesh, VPN
+    (IKEv2 with post-quantum pre-shared keys or hybrid exchanges), and
+    internal East-West traffic.
+[ ] 3.3 Budget for size: ML-KEM public keys and ciphertexts run roughly
+    0.8-1.6 KB, an order of magnitude larger than X25519 shares. Test
+    handshake latency, MTU / fragmentation behavior, and middlebox tolerance
+    before production rollout.
+[ ] 3.4 Configure negotiation so hybrid is preferred, classical-only is
+    logged, and every fallback is visible in telemetry (see Section 9).
+[ ] 3.5 Generate and store ML-KEM key pairs in the KMS / HSM estate only
+    where the vendor firmware supports FIPS 203; document exceptions and
+    compensating controls where it does not yet.
 
-PHASE 4: CONTINUOUS TELEMETRY & AUDIT VERIFICATION
-- Monitor eBPF socket events via Falco to detect non-PQC cipher suite fallbacks.
-- Generate cryptographically verifiable SOC 2 Type II posture logs.
-- Conduct bi-annual PQC algorithm agility drills.
+SECTION 4: DIGITAL SIGNATURES & CODE SIGNING (FIPS 204 / 205)
+--------------------------------------------------------------------------------
+[ ] 4.1 Adopt ML-DSA (FIPS 204) as the default post-quantum signature for
+    new internal PKI issuance; select the parameter set (ML-DSA-44 / 65 / 87)
+    by security tier.
+[ ] 4.2 Use SLH-DSA (FIPS 205) where a conservative, hash-based fallback is
+    required - firmware signing and long-lived roots are the typical cases.
+    Plan for large signatures (roughly 8-50 KB depending on parameter set).
+[ ] 4.3 Migrate code-signing and firmware-signing pipelines early: signatures
+    must remain verifiable for the life of the device or release, which makes
+    them the longest-lived signatures you own.
+[ ] 4.4 Run dual-signing (classical + PQC) during the transition window so
+    verifiers at any migration stage can validate.
+[ ] 4.5 Re-issue or wrap long-lived certificates and archived signed
+    artifacts whose verification horizon extends past your Q-Day planning
+    date.
 
-For custom PQC deployment assistance or zero-trust architecture audits, contact PipeFish Labs:
-Website: https://pipefishlabs.io/book-a-demo-contact/
-Email: pipefish.labs@gmail.com
+SECTION 5: PKI, HSM & VENDOR READINESS
+--------------------------------------------------------------------------------
+[ ] 5.1 Verify CA, HSM, and KMS support for ML-KEM and ML-DSA - including
+    PKCS#11 / KMIP interfaces - with each vendor, in writing, with dates.
+[ ] 5.2 Test hybrid and composite X.509 certificate profiles in a staging
+    PKI before any production issuance.
+[ ] 5.3 Require a PQC roadmap statement in new procurement and renewals for
+    any product that terminates TLS, signs artifacts, or stores keys.
+[ ] 5.4 Track FIPS 140-3 validation status for the modules that will hold
+    PQC keys; a standards-compliant algorithm in an unvalidated module may
+    not satisfy regulated workloads.
+
+SECTION 6: CRYPTO-AGILITY ENGINEERING
+--------------------------------------------------------------------------------
+[ ] 6.1 Remove hard-coded algorithm choices: route all key establishment and
+    signing through a configuration-driven cryptographic abstraction layer.
+[ ] 6.2 Maintain a live algorithm registry per system (from the CBOM) so the
+    next transition is a configuration change, not a rewrite.
+[ ] 6.3 Version and negotiate algorithm identifiers in your own APIs and
+    protocols; never let a peer silently downgrade the suite.
+[ ] 6.4 Add algorithm-agility drills to the engineering calendar: swap a
+    parameter set in staging at least annually and time the exercise.
+
+SECTION 7: TESTING, INTEROPERABILITY & PERFORMANCE
+--------------------------------------------------------------------------------
+[ ] 7.1 Validate implementations against the NIST ACVP test vectors for
+    ML-KEM and ML-DSA before production use.
+[ ] 7.2 Interoperability-test hybrid handshakes against every client class
+    you serve: browsers, mobile apps, partner integrations, and legacy
+    agents. Record which peers cannot negotiate hybrid and why.
+[ ] 7.3 Load-test with production-size keys and signatures: certificate
+    chain size, handshake bytes, and signing throughput all change under
+    PQC. Measure before users do.
+[ ] 7.4 Include PQC negative tests in CI: expired hybrid certificates,
+    mismatched parameter sets, and forced-downgrade attempts must fail
+    closed and alert.
+
+SECTION 8: ROLLOUT, FALLBACK & LEGACY DECOMMISSIONING
+--------------------------------------------------------------------------------
+[ ] 8.1 Roll out in rings - internal systems, partner-facing, public-facing -
+    with the CBOM updated at each ring so the inventory never goes stale.
+[ ] 8.2 Keep a tested rollback path per ring, with a named decision-maker
+    and a maximum fallback window. An open-ended fallback is a downgrade
+    vulnerability with a calendar invite.
+[ ] 8.3 Set explicit sunset dates for classical-only negotiation per system,
+    and publish them internally so dependent teams can plan.
+[ ] 8.4 Decommission legacy key material deliberately: revoke, destroy, and
+    attest. Retired RSA/ECC private keys left in storage are still
+    compromisable key material.
+[ ] 8.5 Re-encrypt or re-wrap archived data whose protection depends on
+    retired key-establishment keys and whose secrecy lifetime has not yet
+    expired.
+
+SECTION 9: GOVERNANCE, TELEMETRY & AUDIT
+--------------------------------------------------------------------------------
+[ ] 9.1 Alert on any classical-only cipher-suite negotiation on systems
+    marked migrated in the CBOM (eBPF / Falco socket telemetry or load
+    balancer logs are the usual sources).
+[ ] 9.2 Report migration posture from the CBOM, not from surveys: percent of
+    systems hybrid, percent PQC-only, percent classical-only, by data class.
+[ ] 9.3 Store migration evidence - test results, vendor statements, sunset
+    attestations - in append-only storage for audit and insurance review.
+[ ] 9.4 Review this blueprint against NIST and CNSA guidance at least
+    annually, and after any change to the FIPS 203 / 204 / 205
+    implementation guidance.
+
+================================================================================
+Need PipeFish Labs to Run Your PQC Migration?
+We conduct cryptographic inventory and CBOM engagements, hybrid ML-KEM
+deployments, and full migration programs with audit-ready evidence.
+Book a Technical Review: https://pipefishlabs.io/book-a-demo-contact/?intent=strategy
+Contact the Cryptographic Infrastructure Practice: pipefish.labs@gmail.com
