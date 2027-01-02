@@ -19,7 +19,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 # Signing secrets the edge Worker reads with `wrangler secret put`. A literal value for any of
 # them in the repository is a leaked key, whatever its format.
@@ -186,16 +186,36 @@ def _match_value_start(match: "re.Match[str]") -> int:
     return match.start(1) if match.re.groups else match.start()
 
 
-# The rules for this repository's own signing secrets exempt a value only when it is built as a fixture:
-# it starts with a fixture marker such as `test_` or `mock_`, after an optional `whsec_`. The shared
-# MOCK_ALLOWLIST_PATTERNS match anywhere in a value, so `prod_test_q8W4...`, `live_mock_...` or
-# `whsec_prod_test_...` would pass as fixtures while the same value with `live_` is CRITICAL.
-_FIXTURE_VALUE = re.compile(r"^(?:whsec_)?(?:mock|test|demo|dummy|sample|example|placeholder)_", re.IGNORECASE)
+# A value is exempt only when it is built as a fixture: it starts with a fixture marker such as `test_`
+# or `mock_`, after an optional `whsec_` (or, for vendor formats, after the vendor prefix). A marker
+# anywhere else is part of a credential: `prod_test_q8W4...`, `live_mock_...`, `whsec_prod_test_...` or
+# an AWS key with `EXAMPLE` in the middle must be reported like the same value without it.
+_FIXTURE_MARKER = r"(?:mock|test|demo|dummy|sample|example|placeholder)_"
+_FIXTURE_VALUE = re.compile(r"^(?:whsec_)?" + _FIXTURE_MARKER, re.IGNORECASE)
 
 
 def is_fixture_value(value: str) -> bool:
-    """Whether a matched signing-secret value is an identifiable fixture."""
+    """Whether a matched value is an identifiable fixture. The default for every rule."""
     return _FIXTURE_VALUE.match(value) is not None
+
+
+def fixture_after_prefix(prefix: str) -> Callable[[str], bool]:
+    """A fixture check for formats that always start with a vendor prefix (`sk-ant-`, `ghp_`, `AIza`):
+    the marker must come right after it, as in `ghp_test_...`."""
+    pattern = re.compile(r"^(?:" + prefix + r")" + _FIXTURE_MARKER, re.IGNORECASE)
+    return lambda value: pattern.match(value) is not None
+
+
+def never_fixture(value: str) -> bool:
+    """For formats with no room for a marker-prefixed fixture: the alphabet after the vendor prefix has no
+    `_` (OpenAI, Mistral, Slack, Stripe), or the match is a fixed PEM header. Every match is reported."""
+    return False
+
+
+def is_aws_documentation_key(value: str) -> bool:
+    """AWS documents its example access key IDs with an `EXAMPLE` suffix (the ID in its docs ends in
+    `IOSFODNN7EXAMPLE`). Only the suffix counts: a key that merely contains `EXAMPLE` is reported."""
+    return value.endswith("EXAMPLE")
 
 
 PATTERNS: Dict[str, Dict[str, Any]] = {
@@ -230,41 +250,49 @@ PATTERNS: Dict[str, Dict[str, Any]] = {
     },
     "openai_api_key": {
         "regex": re.compile(r'\b(sk-[a-zA-Z0-9]{48})\b'),
+        "allowlist": never_fixture,
         "severity": "CRITICAL",
         "description": "OpenAI API Secret Key"
     },
     "anthropic_api_key": {
         "regex": re.compile(r'\b(sk-ant-[a-zA-Z0-9_\-]{32,})\b'),
+        "allowlist": fixture_after_prefix(r"sk-ant-"),
         "severity": "CRITICAL",
         "description": "Anthropic API Key"
     },
     "mistral_api_key": {
         "regex": re.compile(r'\b(mk-[a-zA-Z0-9]{32,})\b'),
+        "allowlist": never_fixture,
         "severity": "CRITICAL",
         "description": "Mistral AI API Key"
     },
     "aws_access_key": {
         "regex": re.compile(r'\b(AKIA[0-9A-Z]{16})\b'),
+        "allowlist": is_aws_documentation_key,
         "severity": "CRITICAL",
         "description": "AWS Access Key ID"
     },
     "google_cloud_api_key": {
         "regex": re.compile(r'\b(AIza[0-9A-Za-z\-_]{35})\b'),
+        "allowlist": fixture_after_prefix(r"AIza"),
         "severity": "CRITICAL",
         "description": "Google Cloud API Key"
     },
     "github_pat": {
         "regex": re.compile(r'\b(gh[pousr]_[A-Za-z0-9_]{36,255}|github_pat_[0-9a-zA-Z_]{82})\b'),
+        "allowlist": fixture_after_prefix(r"gh[pousr]_|github_pat_"),
         "severity": "CRITICAL",
         "description": "GitHub Personal Access Token"
     },
     "slack_token": {
         "regex": re.compile(r'\b(xox[baprs]-[0-9a-zA-Z]{10,48})\b'),
+        "allowlist": never_fixture,
         "severity": "HIGH",
         "description": "Slack OAuth / Bot Token"
     },
     "stripe_api_key": {
         "regex": re.compile(r'\b((?:sk|rk)_(?:live|test)_[0-9a-zA-Z]{24,})\b'),
+        "allowlist": never_fixture,
         "severity": "CRITICAL",
         "description": "Stripe Secret / Restricted Key"
     },
@@ -275,6 +303,7 @@ PATTERNS: Dict[str, Dict[str, Any]] = {
     },
     "private_crypto_key": {
         "regex": re.compile(r'-----BEGIN (?:RSA|OPENSSH|EC|DSA|PRIVATE) KEY-----'),
+        "allowlist": never_fixture,
         "severity": "CRITICAL",
         "description": "Unencrypted Private Cryptographic Key"
     },
@@ -291,18 +320,6 @@ IGNORED_FILES = {
     "hero-logo.webp", "logo.png", "logo.webp", "secret_scanner_manager.py"
 }
 
-MOCK_ALLOWLIST_PATTERNS = [
-    re.compile(r'(?i)mock_'),
-    re.compile(r'(?i)test_'),
-    re.compile(r'(?i)demo_'),
-    re.compile(r'(?i)placeholder_'),
-    re.compile(r'(?i)change_in_production'),
-    re.compile(r'(?i)dummy_'),
-    re.compile(r'(?i)example'),
-    re.compile(r'whsec_test_secret_'),
-    re.compile(r'whsec_sample_secret_'),
-]
-
 def shannon_entropy(data: str) -> float:
     """Calculates Shannon entropy of a given string."""
     if not data:
@@ -314,12 +331,6 @@ def shannon_entropy(data: str) -> float:
         if p_x > 0:
             entropy += - p_x * math.log2(p_x)
     return entropy
-
-def is_allowlisted(text: str) -> bool:
-    for pat in MOCK_ALLOWLIST_PATTERNS:
-        if pat.search(text):
-            return True
-    return False
 
 class SecretScanFinding:
     def __init__(self, file_path: str, line_num: int, rule_id: str, severity: str, desc: str, snippet: str):
@@ -407,7 +418,7 @@ class SecretScannerManager:
         file_findings: List[SecretScanFinding] = []
         for rule_id, rule_info in PATTERNS.items():
             extract = rule_info.get("extract")
-            allowlisted = rule_info.get("allowlist", is_allowlisted)
+            allowlisted: Callable[[str], bool] = rule_info.get("allowlist", is_fixture_value)
             seen: Set[Tuple[int, str]] = set()
             for line_idx, match in self._rule_matches(rule_info, text):
                 if extract is not None:
@@ -507,7 +518,9 @@ def main():
         else:
             print("[CLEAN] No unauthorized active secrets or private keys detected.")
 
-    if args.scan_strict and report["findings_by_severity"]["CRITICAL"] > 0:
+    # CRITICAL and HIGH block, MEDIUM and LOW are reported only, as the --scan-strict help text says.
+    severities = report["findings_by_severity"]
+    if args.scan_strict and (severities["CRITICAL"] > 0 or severities["HIGH"] > 0):
         sys.exit(1)
 
 if __name__ == "__main__":
