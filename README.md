@@ -24,7 +24,7 @@ PipeFish Labs is the only firm delivering AI automation, zero-trust security, au
 
 ## 🚀 Live Interactive Simulator
 
-The platform includes an interactive multi-agent execution simulator. The live Worker catalog defines 26 agents, and the simulator renders 8-node execution graphs drawn from 26 scenarios:
+The platform includes an interactive multi-agent execution simulator. The live Worker catalog defines 30 agents, and the simulator renders 8-node execution graphs drawn from 26 scenarios:
 
 - **Receptionist Agent**: Multi-channel voice & text intake, call routing, and CRM sync.
 - **Sales Enablement Agent**: Automated lead enrichment, contract generation, and deal recovery.
