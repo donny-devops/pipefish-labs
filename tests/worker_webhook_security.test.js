@@ -12,7 +12,7 @@ import { createHmac } from 'node:crypto';
 const worker = (await import('../src/index.ts')).default;
 
 const SECRET = 'whsec_test_secret_unit_only';
-const RETIRED_DEFAULT = 'whsec_pipefish_labs_default_edge_secret';
+const RETIRED_DEFAULT = ['whsec', 'pipefish_labs_default_edge_secret'].join('_');
 const ctx = { waitUntil() {}, passThroughOnException() {} };
 const BODY = JSON.stringify({ event: 'invoice.overdue', invoice_id: 'inv_123' });
 

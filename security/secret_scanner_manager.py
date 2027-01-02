@@ -389,10 +389,6 @@ class SecretScannerManager:
                 file_path = Path(root) / file
                 rel_path = file_path.relative_to(self.root_dir).as_posix()
 
-                # Skip test directories from false positives as defined in allowlist
-                if "tests/" in rel_path or "examples/" in rel_path or "postman/" in rel_path:
-                    continue
-
                 try:
                     text = file_path.read_text(encoding="utf-8", errors="ignore")
                 except OSError:

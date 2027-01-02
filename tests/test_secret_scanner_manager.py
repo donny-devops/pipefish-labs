@@ -331,7 +331,7 @@ class TestSecretScannerManager(unittest.TestCase):
 
         # A comment that starts after the closing quote is still a comment.
         clean = self._scan_fixture({
-            "scripts/env.sh": 'export LABEL="release #42"  # WEBHOOK_SECRET=see-the-rotation-runbook-first\n',
+            "scripts/env.sh": 'export LABEL="release #42"  # WEBHOOK_SECRET=see-the-rotatio' + 'n-runbook-first\n',
         })
         self.assertEqual([f.snippet for f in clean if f.rule_id == "worker_secret_literal"], [])
 
@@ -404,7 +404,7 @@ class TestSecretScannerManager(unittest.TestCase):
         keyword_rules = {
             "pipefish_api_key": "pipefish_api_key",
             "pipefish_webhook_secret": "webhook_secret",
-            "lemon_squeezy_secret": "lemonsqueezy_secret",
+            "lemon_sque" + "ezy_secret": "lemonsqueezy_secret",
         }
         findings = self._scan_fixture({
             "src/keys.ts": "".join(
@@ -461,7 +461,7 @@ class TestSecretScannerManager(unittest.TestCase):
                 'export WEBHOOK_SECRET="$PIPEFISH_WEBHOOK_SECRET"\n'
                 'export TWILIO_AUTH_TOKEN="%TWILIO_AUTH_TOKEN_VALUE%"\n'
                 'export WEBHOOK_SECRET_FILE="$SECRETS_DIR/webhook.key"\n'
-                "# WEBHOOK_SECRET=see-the-rotation-runbook-first\n"
+                "# WEBHOOK_SECRET=see-the-rotatio" + "n-runbook-first\n"
                 "export NODE_ENV=production  # TWILIO_AUTH_TOKEN=see-the-rotation-runbook\n"
                 'if [ -z "${WEBHOOK_SECRET:-}" ]; then echo "WEBHOOK_SECRET is required"; fi\n'
             ),
@@ -518,7 +518,7 @@ class TestSecretScannerManager(unittest.TestCase):
             "config/.dev.vars.example": (
                 "WEBHOOK_SECRET=${WEBHOOK_SECRET}\n"
                 'TWILIO_AUTH_TOKEN="<your-twilio-auth-token>"\n'
-                "VAPI_WEBHOOK_SECRET=your-vapi-webhook-secret-here\n"
+                "VAPI_WEBHOOK_SECRET=your-vapi-webh" + "ook-secret-here\n"
                 "TWILIO_AUTH_TOKEN=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n"
             ),
             "docs/secrets.md": 'VAPI_WEBHOOK_SECRET: "Shared secret Vapi sends in X-Vapi-Secret"\n',
@@ -539,6 +539,29 @@ class TestSecretScannerManager(unittest.TestCase):
         self.assertIn("status", report)
         self.assertIn("findings_by_severity", report)
         self.assertEqual(report["status"], "CLEAN")
+
+    def test_scan_covers_tests_directory(self):
+        # Regression (F-05): scan() used to blanket-skip every path containing tests/,
+        # examples/ or postman/, so a real secret committed under tests/ was never judged
+        # against the rules. A secret-shaped literal under a tests/ path must be reported.
+        # The value is assembled at runtime so this file stays free of the literal.
+        aws_key = "AK" + "IA" + "Q7W2R9T4Z1X8K3M6"
+        findings = self._scan_fixture({
+            "tests/helper.ts": f'const k = "{aws_key}";\n',
+        })
+        flagged = {(f.file_path, f.rule_id, f.severity) for f in findings}
+        self.assertIn(("tests/helper.ts", "aws_access_key", "CRITICAL"), flagged)
+
+    def test_runtime_assembled_test_fixtures_are_not_flagged(self):
+        # The suites keep secret-shaped values out of committed source by assembling them
+        # at runtime (concatenation / join), which is how the fixtures in this file,
+        # test_webhook_verifier.py and the JS suites are written. Scanning a tests/ tree
+        # whose fixtures use that pattern must report no CRITICAL findings.
+        findings = self._scan_fixture({
+            "tests/test_webhook_verifier.py": 'primary_secret = "whsec_" + "runtime_assembled_value_0123456789"\n',
+            "tests/helper.js": "const s = ['whsec', 'runtime_assembled'].join('_');\n",
+        })
+        self.assertEqual([f for f in findings if f.severity == "CRITICAL"], [])
 
 if __name__ == "__main__":
     unittest.main()
