@@ -80,18 +80,21 @@ class PQCKeyManager:
             return False
 
         nonce = ticket.get("nonce")
-        if nonce:
-            if nonce in self.seen_nonces:
-                return False  # Replay attack detected!
-            token_body = f"{ticket['source_node']}:{ticket['target_node']}:{ticket['payload_digest']}:{ticket['timestamp']}:{nonce}".encode("utf-8")
-        else:
-            # Fallback for legacy ticket signatures without nonce
-            token_body = f"{ticket['source_node']}:{ticket['target_node']}:{ticket['payload_digest']}:{ticket['timestamp']}".encode("utf-8")
+        if not nonce:
+            # Legacy nonce-less tickets are rejected outright: without a nonce
+            # there is no replay tracking, so a captured ticket could be
+            # replayed freely within the timestamp drift window.
+            return False
+
+        if nonce in self.seen_nonces:
+            return False  # Replay attack detected!
+
+        token_body = f"{ticket['source_node']}:{ticket['target_node']}:{ticket['payload_digest']}:{ticket['timestamp']}:{nonce}".encode("utf-8")
 
         expected_sig = hmac.new(self.current_secret, token_body, hashlib.sha256).hexdigest()
         is_valid = hmac.compare_digest(expected_sig, ticket["signature"])
 
-        if is_valid and nonce:
+        if is_valid:
             self.seen_nonces[nonce] = now
 
         return is_valid
