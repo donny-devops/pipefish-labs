@@ -83,16 +83,20 @@ class TaskStore(ABC):
     read by tenant and raise NotFoundError for cross-tenant ids."""
 
     @abstractmethod
-    def create(self, task: Task) -> Task: ...
+    def create(self, task: Task) -> Task:
+        raise NotImplementedError
 
     @abstractmethod
-    def get(self, tenant_id: str, task_id: str) -> Task: ...
+    def get(self, tenant_id: str, task_id: str) -> Task:
+        raise NotImplementedError
 
     @abstractmethod
-    def list(self, tenant_id: str) -> list[Task]: ...
+    def list(self, tenant_id: str) -> list[Task]:
+        raise NotImplementedError
 
     @abstractmethod
-    def save(self, task: Task) -> None: ...
+    def save(self, task: Task) -> None:
+        raise NotImplementedError
 
 
 class InMemoryTaskStore(TaskStore):
