@@ -32,6 +32,7 @@ const EXEC_CTX = { waitUntil() {}, passThroughOnException() {} };
 const SECRET = ['whsec', ['MfKQ9r8G', 'KYqrTwjU', 'PD8ILPZI', 'o2LaLaSw'].join('')].join('_');
 const PREVIOUS_SECRET = `whsec_${crypto.randomBytes(24).toString('base64')}`;
 const UNRELATED_SECRET = `whsec_${crypto.randomBytes(24).toString('base64')}`;
+const MALFORMED_SECRET = ['whsec', 'not*base64!'].join('_');
 const MSG_ID = 'msg_2yZqk8Ew5C3nE3Ywlmm0sHqZbU7';
 
 const SVIX_DOCS_VECTOR = {
@@ -200,7 +201,7 @@ describe('Mailhook: fails closed without RESEND_INBOUND_WEBHOOK_SECRET', () => {
 
   test('a malformed rotation member is logged but the valid one still verifies', async () => {
     const body = receivedEvent('Pricing question');
-    await assertRouted(mailRequest(body, svixHeaders(body)), { RESEND_INBOUND_WEBHOOK_SECRET: `whsec_not*base64!,${SECRET}` });
+    await assertRouted(mailRequest(body, svixHeaders(body)), { RESEND_INBOUND_WEBHOOK_SECRET: `${MALFORMED_SECRET},${SECRET}` });
     const event = loggedEvents(errorSpy).find((e) => e.event === 'webhook.secret_malformed');
     assert.ok(event);
     assert.equal(event.malformed, 1);

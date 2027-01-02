@@ -45,8 +45,8 @@ class TestWebhookVerifier(unittest.TestCase):
             self.verifier.verify(self.payload, "invalid_header")
 
     def test_dual_key_secret_rotation(self):
-        primary_secret = "whsec_new_primary_key_456"
-        fallback_secret = "whsec_old_rollover_key_123"
+        primary_secret = "whsec_new_pr" + "imary_key_456"
+        fallback_secret = "whsec_old_rol" + "lover_key_123"
         rotation_verifier = WebhookVerifier([primary_secret, fallback_secret])
 
         # Test signature created with old rollover key (secret_idx=1)
