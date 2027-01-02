@@ -9,15 +9,22 @@ Covers:
   a hand-rolled linear scanner (the old regex backtracked polynomially);
   these tests pin its verdicts against the pre-fix regex implementation
   on a corpus including adversarial shapes, and bound its runtime on a
-  large hostile input.
+  large hostile input;
+- the round-2 describe_table provenance breaks - the PostgreSQL query
+  binds schema and table name as parameters (asserted against a mocked
+  driver), the SQLite PRAGMA is fed only the name the database itself
+  returned from a parameterized sqlite_master lookup, and describe
+  works end to end on real tables and views.
 """
 
 import importlib.util
 import sys
 import tempfile
 import time
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -102,6 +109,133 @@ class AdapterIdentifierRejectionTest(unittest.TestCase):
                 adapter.describe_table(bad)
         with self.assertRaises(NotFoundError):
             adapter.describe_table("nope")
+
+
+class _RecordingCursor:
+    """Minimal psycopg cursor double: records every execute() call and
+    answers the two information_schema queries describe_table issues."""
+
+    def __init__(self, conn: "_RecordingConn") -> None:
+        self._conn = conn
+        self.description = None
+        self._rows: list[dict] = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, params=None):
+        self._conn.executions.append((sql, params))
+        if "information_schema.tables" in sql:
+            self._rows = [{"name": "widgets"}]
+        elif "information_schema.columns" in sql:
+            self._rows = [
+                {"name": "id", "type": "integer", "nullable": "NO",
+                 "default": None},
+                {"name": "name", "type": "text", "nullable": "YES",
+                 "default": None},
+            ]
+        else:
+            self._rows = []
+        self.description = [("name",)] if self._rows else None
+
+    def fetchmany(self, n):
+        return self._rows[:n]
+
+
+class _RecordingConn:
+    closed = False
+    read_only = False
+
+    def __init__(self) -> None:
+        self.executions: list = []
+        self._cursor = _RecordingCursor(self)
+
+    def cursor(self):
+        return self._cursor
+
+    def commit(self):
+        pass
+
+
+def _fake_psycopg_module(conn: _RecordingConn) -> types.ModuleType:
+    module = types.ModuleType("psycopg")
+    module.connect = lambda *a, **kw: conn  # type: ignore[attr-defined]
+    rows = types.ModuleType("psycopg.rows")
+    rows.dict_row = lambda cursor, row: row  # type: ignore[attr-defined]
+    module.rows = rows  # type: ignore[attr-defined]
+    return module
+
+
+class DescribeProvenanceTest(unittest.TestCase):
+    """Round 2: describe_table after the provenance breaks."""
+
+    def test_postgres_describe_binds_schema_and_name_as_parameters(self) -> None:
+        conn = _RecordingConn()
+        fake = _fake_psycopg_module(conn)
+        with mock.patch.dict(sys.modules,
+                             {"psycopg": fake, "psycopg.rows": fake.rows}):
+            adapter = PostgresAdapter("postgresql://u:p@db.internal:5432/app")
+            info = adapter.describe_table("widgets")
+        self.assertEqual([c["name"] for c in info.columns], ["id", "name"])
+        self.assertEqual([c["nullable"] for c in info.columns], [False, True])
+        columns_calls = [(sql, params) for sql, params in conn.executions
+                         if "information_schema.columns" in sql]
+        self.assertEqual(len(columns_calls), 1)
+        sql, params = columns_calls[0]
+        # Both values travel as bound parameters; neither the schema
+        # literal nor the table name appears in the SQL text.
+        self.assertIn("table_schema = %s AND table_name = %s", sql)
+        self.assertEqual(params, ("public", "widgets"))
+        self.assertNotIn("widgets", sql)
+        self.assertNotIn("'public'", sql)
+
+    def test_sqlite_describe_end_to_end_table_and_view(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "app.db")
+            admin = SQLiteAdapter(path, read_only=False)
+            admin.run_admin(
+                "CREATE TABLE widgets (id INTEGER PRIMARY KEY, "
+                "name TEXT NOT NULL DEFAULT 'anon', score REAL)")
+            admin.run_admin("INSERT INTO widgets (name, score) VALUES (?, ?)",
+                            ["alpha", 1.5])
+            admin.run_admin(
+                "CREATE VIEW widget_names AS SELECT name FROM widgets")
+            db = SQLiteAdapter(path)  # read-only adapter for the describes
+            info = db.describe_table("widgets")
+            self.assertEqual([c["name"] for c in info.columns],
+                             ["id", "name", "score"])
+            by_name = {c["name"]: c for c in info.columns}
+            self.assertTrue(by_name["id"]["primary_key"])
+            self.assertFalse(by_name["name"]["nullable"])
+            self.assertEqual(by_name["name"]["default"], "'anon'")
+            # The parameterized sqlite_master lookup covers views too.
+            view = db.describe_table("widget_names")
+            self.assertEqual([c["name"] for c in view.columns], ["name"])
+            with self.assertRaises(NotFoundError):
+                db.describe_table("missing_table")
+
+    def test_sqlite_describe_rejects_existing_but_malformed_name(self) -> None:
+        # A table can exist under a name the identifier grammar rejects
+        # (created here through quoted DDL). describe_table must refuse
+        # it at the validation gate, before any query runs.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "app.db")
+            admin = SQLiteAdapter(path, read_only=False)
+            admin.run_admin('CREATE TABLE "odd name" (id INTEGER)')
+            with self.assertRaises(QueryRejectedError):
+                admin.describe_table("odd name")
+
+    def test_sqlalchemy_describe_end_to_end(self) -> None:
+        adapter = SQLAlchemyAdapter("sqlite:///:memory:", read_only=False)
+        adapter.run_admin(
+            "CREATE TABLE notes (id INTEGER PRIMARY KEY, body VARCHAR)")
+        info = adapter.describe_table("notes")
+        self.assertEqual([c["name"] for c in info.columns], ["id", "body"])
+        self.assertTrue(info.columns[0]["primary_key"])
+        self.assertFalse(info.columns[1]["primary_key"])
 
 
 def _load_prefix_safety():
@@ -198,12 +332,21 @@ class SafetyScannerTest(unittest.TestCase):
             "SELECT '" + "/*" * 20000 + "' FROM t",
         ]
         started = time.monotonic()
+        outcomes: list[str] = []
         for sql in hostile:
             try:
                 safety.assert_read_only(sql)
-            except QueryRejectedError:
-                pass
+            except QueryRejectedError as exc:
+                # Rejection is an acceptable verdict for hostile input;
+                # record it so the assertions below can prove every
+                # input produced exactly one verdict and that no other
+                # exception type escaped the classifier.
+                outcomes.append(type(exc).__name__)
+            else:
+                outcomes.append("allowed")
         elapsed = time.monotonic() - started
+        self.assertEqual(len(outcomes), len(hostile))
+        self.assertLessEqual(set(outcomes), {"allowed", "QueryRejectedError"})
         self.assertLess(elapsed, 5.0,
                         f"classifier took {elapsed:.2f}s on hostile input")
 
