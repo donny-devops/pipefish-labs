@@ -473,7 +473,7 @@ exit 0
             f.write(hook_script)
 
         try:
-            os.chmod(hook_file, 0o755)
+            os.chmod(hook_file, 0o755)  # nosec B103 - a git hook file must be executable to run
         except Exception:
             pass
 
