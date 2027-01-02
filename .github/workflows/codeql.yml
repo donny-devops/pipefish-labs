@@ -15,7 +15,7 @@ jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
     runs-on: 'ubuntu-latest'
-    timeout-minutes: 360
+    timeout-minutes: 60
     permissions:
       security-events: write
       contents: read
@@ -28,6 +28,8 @@ jobs:
           - language: javascript-typescript
             build-mode: none
           - language: python
+            build-mode: none
+          - language: actions
             build-mode: none
 
     steps:
@@ -45,13 +47,5 @@ jobs:
         uses: github/codeql-action/analyze@v4
         with:
           category: "/language:${{ matrix.language }}"
-          upload: false
+          upload: true
           upload-database: false
-          output: results
-
-      - name: Upload CodeQL SARIF report
-        uses: actions/upload-artifact@v7
-        with:
-          name: codeql-report-${{ matrix.language }}
-          path: results
-          if-no-files-found: ignore
