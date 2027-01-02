@@ -21,7 +21,7 @@
     }),
     'capture-recover': Object.freeze({
       name: 'Capture + Recover',
-      foundingSetup: 1250,
+      foundingSetup: 750,
       standardSetup: 2500,
       monthly: 999
     }),
