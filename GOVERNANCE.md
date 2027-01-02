@@ -40,7 +40,7 @@ PipeFish Labs operates an **Autonomous AI Multi-Agent Mesh and Zero-Trust Operat
 
 ### 2.1 Principle of Least Privilege & RBAC / ABAC
 - **Granular Scoping:** All human users, administrators, CI/CD runners, and autonomous AI subagents operate under strict **Role-Based (RBAC)** and **Attribute-Based Access Control (ABAC)**.
-- **Dynamic Ephemeral Tokens:** Static credentials and long-lived API keys are prohibited in execution environments. Tokens are issued dynamically via HashiCorp Vault / SPIFFE-SPIRE with a maximum Time-To-Live (TTL) of **300 seconds**.
+- **Dynamic Ephemeral Tokens (design target):** production token issuance via HashiCorp Vault / SPIFFE-SPIRE with a maximum TTL of 300 seconds is the target design and is not yet deployed. The reference MCP servers in sdk/ and src/ simulate Vault lease issuance locally — vault_lease_issue returns a locally generated lease ID with a 300-second TTL parameter and makes no Vault call.
 - **Model Context Protocol (MCP) ACLs:** Subagents are bound to deterministic tool registries with parameter-level boundary checks enforced by the RECON kernel policy engine.
 
 ### 2.2 Automated Lifecycle Management (Joiner, Mover, Leaver - JML)
@@ -86,7 +86,7 @@ PipeFish Labs operates an **Autonomous AI Multi-Agent Mesh and Zero-Trust Operat
 
 ### 4.3 Network Enclaves, VPS & IDS/IPS
 - **Micro-Segmentation:** Production agents run in isolated network namespaces with Zero-Trust ingress and egress filtering.
-- **Intrusion Detection:** Real-time eBPF Falco monitoring and Zeek protocol analysis detecting unexpected socket binds, raw packet generation, or unauthorized DNS tunneling.
+- **Intrusion Detection:** Falco rules (security/falco_rules.yaml) and a Zeek script (security/zeek_agent_monitor.zeek) are authored and version-controlled, but no pipeline in this repository deploys or runs them; no production IDS/IPS is currently in place.
 
 ---
 
@@ -108,9 +108,9 @@ PipeFish Labs operates an **Autonomous AI Multi-Agent Mesh and Zero-Trust Operat
 | Framework / Standard | Scope & Implementation | Verification Method |
 |---|---|---|
 | **NIST SP 800-207** | Zero-Trust Architecture: Explicit verification, least privilege, assume breach | Continuous Policy Engine & Envoy Gateways |
-| **NIST FIPS 203 / 205** | Post-Quantum Cryptography: ML-KEM-768 Key Encapsulation & SLH-DSA Signatures | Automated Rust Unit Tests & Kernel Crypto Verification |
-| **ISO/IEC 27001:2022** | Information Security Management System (ISMS): Access control, cryptography, operations security | Annual Third-Party Audit & Continuous Compliance CI |
-| **SOC 2 Type II** | Trust Services Criteria: Security (CC6-CC8), Confidentiality, and Availability | Automated SARIF / CodeQL Scanning & HashiCorp Vault Audit Logs |
+| **NIST FIPS 203 / 205** | Post-Quantum Cryptography (migration rehearsal): ML-KEM-768 is simulated in security/pqc_mtls_manager.py (random secrets with HMAC-SHA256 tickets and 300-second rotation). No production ML-KEM or SLH-DSA implementation is deployed. | Python unit tests over the simulation. This repository contains no Rust code. |
+| **ISO/IEC 27001:2022** | Information Security Management System (ISMS): Access control, cryptography, operations security | Self-assessment via the compliance-audit CI workflow; no third-party ISMS audit has been completed. |
+| **SOC 2 Type II** | Trust Services Criteria (CC6–CC8) used as a control model; no SOC 2 audit has been completed. | Self-assessment: CodeQL/SARIF scanning and the in-repo secret scanner. No third-party attestation. |
 | **EU AI Act (2024/1689)** | Annex IV High-Risk Conformity: Risk management, logging, human oversight, cybersecurity | Deterministic Circuit Breakers & eBPF Telemetry |
 | **GDPR / CCPA** | Privacy & Data Subject Rights: Automated PII redaction, Right to Erasure (<24h) | Automated Data Purge Pipelines & Zero Data Retention |
 | **OSHA / ANSI** | Workplace Ergonomics & Digital Health Standards for Engineering Operations | Environmental Safety Policy & Workstation Guidelines |
@@ -119,9 +119,9 @@ PipeFish Labs operates an **Autonomous AI Multi-Agent Mesh and Zero-Trust Operat
 
 ## 7. 🔄 CI/CD, Release Management & Code Integrity
 
-- **Static Analysis:** CodeQL AST security analysis with SARIF exports for Python, JavaScript/TypeScript, and Rust.
+- **Static Analysis:** CodeQL AST security analysis with SARIF exports for Python and JavaScript/TypeScript.
 - **Secret Scanning:** Dual-layer TruffleHog deep scan and Gitleaks pattern matching blocking uncommitted secrets at pre-commit and CI stages.
-- **Supply Chain Security:** Trivy 0.35.0+ container image auditing, SLSA provenance, and automated Dependabot updates across Cargo, npm, and GitHub Actions.
+- **Supply Chain Security:** Trivy 0.35.0+ container image auditing, SLSA provenance, and automated Dependabot updates across pip, npm, Docker, and GitHub Actions.
 
 ---
 
