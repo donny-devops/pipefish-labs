@@ -34,6 +34,27 @@ class TestSecretScannerManager(unittest.TestCase):
         self.assertTrue(is_aws_documentation_key("AK" + "IAIOSFODNN7EXAMPLE"))
         self.assertFalse(is_aws_documentation_key("AK" + "IAEXAMPLEQ7W2R9T4Z"))
 
+    def test_placeholder_word_inside_a_value_does_not_exempt_it(self):
+        # Copilot review on PR #44: the placeholder alternatives were unanchored, so a literal
+        # containing "placeholder" anywhere was exempted. Values are built at runtime so no
+        # secret-shaped literal is committed.
+        embedded = "prod_" + "placeholder_" + "Q7w2R9t4Z1x8K3m6"
+        findings = self._scan_fixture({
+            "src/index.ts": f'const s = env.WEBHOOK_SECRET || "{embedded}";\n',
+        })
+        flagged = {(f.file_path, f.rule_id) for f in findings}
+        self.assertIn(("src/index.ts", "worker_secret_literal"), flagged)
+
+    def test_env_var_name_shaped_fallback_literal_is_detected(self):
+        # Copilot review on PR #44: a quoted fallback that merely looks like an uppercase
+        # environment-variable name was discarded; the Worker accepts it as the literal secret.
+        key = "R7QW2_" + "TY9K4_" + "MN8X3_" + "ZP6A1_" + "BC5D0"
+        findings = self._scan_fixture({
+            "src/voice.ts": f'const v = env.VAPI_WEBHOOK_SECRET || "{key}";\n',
+        })
+        flagged = {(f.file_path, f.rule_id) for f in findings}
+        self.assertIn(("src/voice.ts", "worker_secret_literal"), flagged)
+
     def test_repo_scan_is_clean(self):
         findings = self.manager.scan()
         blocking = [f.to_dict() for f in findings if f.severity in ("CRITICAL", "HIGH")]
