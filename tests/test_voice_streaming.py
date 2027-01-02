@@ -1,5 +1,4 @@
 import unittest
-import json
 
 class TestVoiceStreamingProtocol(unittest.TestCase):
     """

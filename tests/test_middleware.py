@@ -1,4 +1,3 @@
-import time
 import unittest
 from sdk.middleware import (
     CircuitBreaker,

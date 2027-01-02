@@ -6,7 +6,6 @@ Part of the 'web-lcp-optimizer' skill.
 
 import argparse
 import json
-import os
 import re
 import sys
 from pathlib import Path

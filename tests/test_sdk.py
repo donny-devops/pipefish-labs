@@ -1,5 +1,4 @@
 import unittest
-import json
 from sdk.pipefish_sdk import PipeFishAgentMesh
 
 class TestPipeFishAgentMesh(unittest.TestCase):

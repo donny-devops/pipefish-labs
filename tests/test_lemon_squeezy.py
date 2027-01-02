@@ -1,7 +1,6 @@
 import unittest
 import hmac
 import hashlib
-import json
 from sdk.lemon_squeezy import (
     LemonSqueezyClient,
     LemonSqueezyError,

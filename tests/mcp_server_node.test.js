@@ -5,7 +5,7 @@
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { handleMcpMessage, TOOLS, AGENT_REGISTRY } from '../bin/mcp-server.js';
+import { handleMcpMessage } from '../bin/mcp-server.js';
 
 describe('Node.js MCP Server Protocol & Tools Verification', () => {
   test('initialize handshake returns MCP 2024-11-05 protocol version and capabilities', () => {

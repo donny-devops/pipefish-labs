@@ -17,16 +17,6 @@ class TestRemoteMCPProtocol(unittest.TestCase):
 
     def test_mcp_initialize_handshake(self):
         """Verify MCP initialize handshake schema."""
-        init_request = {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": "2024-11-05",
-                "capabilities": {},
-                "clientInfo": {"name": "claude-desktop", "version": "1.0.0"}
-            }
-        }
         init_response = {
             "jsonrpc": "2.0",
             "id": 1,

@@ -6,8 +6,6 @@ to the top of .demo-container, adds Agent 26 (LLMOps & Prompt Evaluation Agent),
 and wires up category filter chips and active story card.
 """
 
-import re
-import sys
 import shutil
 
 INDEX_PATH = 'index.html'

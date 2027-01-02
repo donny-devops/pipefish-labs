@@ -1,5 +1,4 @@
 import os
-import re
 
 files = [
     ('index.html', 'https://pipefishlabs.io/', 'PipeFish Labs - Enterprise AI Automation & Multi-Agent Orchestration', 'PipeFish Labs is an enterprise AI automation agency specializing in autonomous multi-agent orchestration, zero-trust security, post-quantum cryptography, scalable data pipelines, and strategic management consulting.'),
