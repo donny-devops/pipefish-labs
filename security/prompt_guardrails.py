@@ -37,7 +37,13 @@ class PromptGuardrail:
     # Regular expressions for PII detection
     SSN_PATTERN = r"\b\d{3}-\d{2}-\d{4}\b"
     CREDIT_CARD_PATTERN = r"\b(?:\d{4}[-\s]?){3}\d{4}\b"
-    PRIVATE_KEY_PATTERN = r"-----BEGIN\s+(?:RSA\s+)?PRIVATE\s+KEY-----"
+    # Full PEM block (header, base64 body, footer): matching only the BEGIN
+    # header line would leave the actual key material in the sanitized text.
+    # The trailing alternative catches an orphan header with no footer.
+    PRIVATE_KEY_PATTERN = (
+        r"(?s)-----BEGIN[^-]*PRIVATE\s+KEY-----.*?-----END[^-]*PRIVATE\s+KEY-----"
+        r"|-----BEGIN[^-]*PRIVATE\s+KEY-----"
+    )
     EMAIL_PATTERN = r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,7}\b"
     PHONE_PATTERN = r"\b(?:\+?1[-.\s]?)?\(?[2-9]\d{2}\)?[-.\s]?[2-9]\d{2}[-.\s]?\d{4}\b"
 
