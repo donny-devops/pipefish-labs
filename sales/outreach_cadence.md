@@ -11,7 +11,7 @@ Day 1: Cold Email #1 (The Silent Cost of Fragile Prompt Loops)
 Day 3: LinkedIn Profile View + Personalized InMail / Connection Request
 Day 6: Cold Email #2 (Live Interactive Simulator + Benchmarks)
 Day 9: Voice Note / Short Video Breakdown (Specific to their Tech Stack)
-Day 14: Cold Email #3 (Complimentary 90-Minute EU AI Act / PQC Audit Offer)
+Day 14: Cold Email #3 (Free 20-Minute Fit Call Offer)
 ```
 
 ---
@@ -27,7 +27,7 @@ I noticed your engineering team at {{company}} has been scaling automated workfl
 
 Most teams we speak with run into the same hidden bottleneck once they deploy autonomous agents: their inter-agent orchestration relies on brittle custom queues, leading to state loss, serialization lag, and unpredictable failures under load.
 
-At PipeFish Labs, we solved this with Native Mistral Handoffs and Zero-Trust Model Context Protocol (MCP) connectors. Instead of external middleware queues, agents invoke peer nodes as native tools within an enclave execution context—cutting inter-node latency to under 15ms while enforcing NIST post-quantum encryption.
+At PipeFish Labs, we solved this with Native Mistral Handoffs and Zero-Trust Model Context Protocol (MCP) connectors. Instead of external middleware queues, agents invoke peer nodes as native tools within an enclave execution context.
 
 We built an open simulator where you can test our 8-node DAG graphs in real time:
 👉 https://pipefishlabs.io/demo/
@@ -90,7 +90,7 @@ I know your calendar is packed, so I won't keep following up.
 
 If multi-agent orchestration isn't a priority for {{company}} right now, no worries at all.
 
-Before I close your file, I wanted to extend an invitation for our complimentary 90-Minute Technical Roadmap & Compliance Audit. We evaluate your current pipelines against:
+Before I close your file, I wanted to extend an invitation for our complimentary 20-minute fit call. We evaluate your current pipelines against:
 1. EU AI Act Annex IV conformity & explainability logging
 2. Post-quantum cryptographic transition readiness (NIST FIPS 203)
 3. Zero-trust tool scoping for autonomous LLM agents

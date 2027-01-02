@@ -14,9 +14,9 @@ Security updates are currently provided for the following versions and branches 
 
 This repository involves experimental AI agent architectures, asynchronous API integrations, and containerized deployments. We are particularly interested in reports concerning:
 
-*   **Infrastructure:** Container escapes, exposed daemon vulnerabilities, or misconfigurations within our Docker and Kubernetes orchestration layers.
+*   **Infrastructure:** Container escapes, exposed daemon vulnerabilities, or misconfigurations within our Docker containers and Helm charts.
 *   **Agentic Systems:** Prompt injection, context-window exploits, or unauthorized state-machine transitions in our AI workflows (e.g., Mistral AI integrations).
-*   **Web Frameworks:** Authentication bypasses, connection pooling exploits, or injection flaws in our FastAPI and SQLAlchemy middleware.
+*   **Edge Worker:** Authentication bypasses, signature-verification flaws, or injection issues in the Cloudflare Worker (`src/`) and its webhook receivers.
 *   **Cryptography:** Memory safety violations or non-constant-time execution in cryptographic modules.
 
 ## Reporting a Vulnerability

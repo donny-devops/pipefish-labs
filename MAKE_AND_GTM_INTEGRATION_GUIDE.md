@@ -1,5 +1,7 @@
 # PipeFish Labs - Make.com, Slack, Obsidian & Marketing Suite Integration Guide
 
+> **Status: superseded — lead capture now posts to /api/v1/leads (D1). Retained for historical reference.**
+
 This document provides step-by-step instructions to connect your PipeFish Labs website (`https://pipefishlabs.io`) with **Make.com**, **Slack**, **Obsidian**, **Supabase / PostgreSQL**, **Google Analytics 4**, **Google Tag Manager**, **Meta Ads**, and **LinkedIn Ads**.
 
 ---
@@ -15,15 +17,15 @@ Your contact form (`/book-a-demo-contact/`) is already programmed to capture for
 
 ### Step 1.2: Connect Webhook to Your Site
 The site is pre-configured to dispatch form submissions to your primary and secondary Make.com webhooks:
-- Primary Webhook: `https://hook.us2.make.com/322w2sl8p4drdh53f474vzyfx5l7fyst`
-- Secondary / Enclave Webhook: `https://hook.us2.make.com/dp3a97tqy2lrjgyj32odiyjqekr6v9h0`
+- Primary Webhook: `https://hook.us2.make.com/<your-webhook-id>`
+- Secondary / Enclave Webhook: `https://hook.us2.make.com/<your-webhook-id>`
 
 You can also override them via window object in page head:
 ```html
 <script>
   window.MAKE_WEBHOOK_URLS = [
-    "https://hook.us2.make.com/322w2sl8p4drdh53f474vzyfx5l7fyst",
-    "https://hook.us2.make.com/dp3a97tqy2lrjgyj32odiyjqekr6v9h0"
+    "https://hook.us2.make.com/<your-webhook-id>",
+    "https://hook.us2.make.com/<your-webhook-id>"
   ];
 </script>
 ```
