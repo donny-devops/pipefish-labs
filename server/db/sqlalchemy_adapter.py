@@ -4,6 +4,8 @@ Useful for backends without a dedicated adapter here (MySQL, MariaDB,
 MSSQL, Oracle, ...) and for pointing the same code at SQLite/PostgreSQL
 in tests. Parameters are bound with SQLAlchemy's ``text()`` named
 parameters - callers pass a mapping and use ``:name`` placeholders.
+Identifiers (table names) cannot be bound as parameters in SQL; the
+ones this adapter uses are validated by ``identifiers.py`` first.
 Unit-tested against a real in-memory SQLite engine.
 """
 
@@ -13,6 +15,7 @@ from typing import Any, Mapping
 
 from ..errors import ConfigError, NotFoundError
 from .base import AdapterCapabilities, DatabaseAdapter, QueryResult, TableInfo
+from .identifiers import validate_identifier
 
 
 class SQLAlchemyAdapter(DatabaseAdapter):
@@ -67,6 +70,11 @@ class SQLAlchemyAdapter(DatabaseAdapter):
     def describe_table(self, table: str) -> TableInfo:
         from sqlalchemy import inspect
 
+        # The inspector API takes the name as data, but the layer's
+        # contract is uniform: identifiers are validated against the
+        # strict grammar in identifiers.py before any use, so a
+        # malformed name is rejected before a connection is even opened.
+        validate_identifier(table, what="table name")
         inspector = inspect(self.connect())
         if table not in inspector.get_table_names():
             raise NotFoundError(f"table not found: {table}")

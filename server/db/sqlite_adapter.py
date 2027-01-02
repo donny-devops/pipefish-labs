@@ -7,6 +7,7 @@ from typing import Any
 
 from ..errors import NotFoundError
 from .base import AdapterCapabilities, DatabaseAdapter, QueryResult, TableInfo, rows_from_cursor
+from .identifiers import quote_identifier
 
 
 class SQLiteAdapter(DatabaseAdapter):
@@ -50,9 +51,15 @@ class SQLiteAdapter(DatabaseAdapter):
         return [row["name"] for row in result.rows]
 
     def describe_table(self, table: str) -> TableInfo:
+        # PRAGMA accepts no bound parameter for the table name, so the
+        # identifier is validated against a strict grammar and quoted
+        # before it enters the SQL text (see identifiers.py). A malformed
+        # name is rejected before the existence check - and before any
+        # query runs at all.
+        quoted = quote_identifier(table, what="table name")
         if table not in self.list_tables():
             raise NotFoundError(f"table not found: {table}")
-        result = self._execute(f"PRAGMA table_info({table})", None, admin=False)
+        result = self._execute(f"PRAGMA table_info({quoted})", None, admin=False)
         columns = [
             {
                 "name": row["name"], "type": row["type"],

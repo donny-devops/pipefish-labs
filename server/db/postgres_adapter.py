@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 
 from ..errors import ConfigError, NotFoundError
 from .base import AdapterCapabilities, DatabaseAdapter, QueryResult, TableInfo
+from .identifiers import validate_identifier
 
 
 class PostgresAdapter(DatabaseAdapter):
@@ -65,6 +66,11 @@ class PostgresAdapter(DatabaseAdapter):
         return [row["name"] for row in result.rows]
 
     def describe_table(self, table: str) -> TableInfo:
+        # The name itself is bound as a parameter in the query below, but
+        # it is validated as a strict identifier first (identifiers.py):
+        # a malformed name is rejected before any query runs, and no code
+        # path can ever carry it into SQL text unvalidated.
+        validate_identifier(table, what="table name")
         if table not in self.list_tables():
             raise NotFoundError(f"table not found: {table}")
         result = self._execute(

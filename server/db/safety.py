@@ -23,9 +23,65 @@ _FORBIDDEN_ANYWHERE = {
 _PRAGMA_WRITE = {"journal_mode", "user_version", "application_id", "schema_version"}
 
 
+def _strip_block_comments(sql: str) -> str:
+    """Replace every ``/* ... */`` block comment with a single space.
+
+    A hand-rolled single-pass scanner, not a regex: the obvious pattern
+    (``/\\*.*?\\*/`` with DOTALL) backtracks polynomially on adversarial
+    input such as a long run of ``a/*/*/*...`` with no closing ``*/``,
+    which is exactly the shape an attacker controls on this path. The
+    scanner walks the string once, so stripping is linear in the input
+    size. Comment markers inside '...' or "..." literals are data, not
+    comments, and are left for the literal-stripping pass. An
+    unterminated block comment is copied through unchanged, matching the
+    old regex, which could not match it either.
+    """
+    out: list[str] = []
+    comment: list[str] = []  # body of the block comment being scanned
+    i, n = 0, len(sql)
+    quote: str | None = None  # the quote char of the literal we are inside
+    while i < n:
+        ch = sql[i]
+        nxt = sql[i + 1] if i + 1 < n else ""
+        if comment:
+            if ch == "*" and nxt == "/":
+                comment = []  # terminated: discard body, emit one space
+                out.append(" ")
+                i += 2
+            else:
+                comment.append(ch)
+                i += 1
+            continue
+        if quote is not None:
+            out.append(ch)
+            if ch == quote:
+                if nxt == quote:  # '' or "" escape: stay inside the literal
+                    out.append(nxt)
+                    i += 2
+                    continue
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and nxt == "*":
+            comment = [ch, nxt]
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    # An unterminated block comment was never matched by the regex this
+    # replaces, so it survived stripping; the buffered body does the same.
+    out.extend(comment)
+    return "".join(out)
+
+
 def _strip_literals_and_comments(sql: str) -> str:
     sql = re.sub(r"--[^\n]*", " ", sql)
-    sql = re.sub(r"/\*.*?\*/", " ", sql, flags=re.S)
+    sql = _strip_block_comments(sql)
     sql = re.sub(r"'(?:[^']|'')*'", "''", sql)
     sql = re.sub(r'"(?:[^"]|"")*"', '""', sql)
     return sql
