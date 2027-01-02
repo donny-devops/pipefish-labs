@@ -7,6 +7,7 @@ Features: Checkout URL Generation, Subscription Lifecycle Management, Webhook HM
 import hashlib
 import hmac
 import json
+import os
 from typing import Any, Dict
 
 
@@ -34,8 +35,23 @@ class LemonSqueezyClient:
     }
 
     def __init__(self, api_key: str = None, webhook_secret: str = None):
-        self.api_key = api_key or "demo_lemonsqueezy_key"
-        self.webhook_secret = webhook_secret or "demo_webhook_signing_secret"
+        # Fail closed: never fall back to a published demo credential. The
+        # webhook secret is the HMAC key used by verify_webhook(), so a
+        # predictable default would let anyone forge valid signatures.
+        self.api_key = api_key or os.environ.get("LEMONSQUEEZY_API_KEY")
+        self.webhook_secret = webhook_secret or os.environ.get("LEMONSQUEEZY_WEBHOOK_SECRET")
+        if not self.api_key:
+            raise LemonSqueezyError(
+                "Lemon Squeezy API key is not configured: pass api_key or set "
+                "the LEMONSQUEEZY_API_KEY environment variable."
+            )
+        if not self.webhook_secret:
+            raise LemonSqueezyError(
+                "Lemon Squeezy webhook secret is not configured: pass "
+                "webhook_secret or set the LEMONSQUEEZY_WEBHOOK_SECRET "
+                "environment variable. Refusing to verify webhooks without "
+                "a configured secret."
+            )
 
     def create_checkout_session(
         self,
@@ -98,7 +114,7 @@ class LemonSqueezyClient:
         }
 
 if __name__ == "__main__":
-    client = LemonSqueezyClient(webhook_secret="secret_9941")
+    client = LemonSqueezyClient(api_key="local_demo_api_key", webhook_secret="secret_9941")
     checkout = client.create_checkout_session(
         tier="growth",
         customer_email="cto@enterprise.com",

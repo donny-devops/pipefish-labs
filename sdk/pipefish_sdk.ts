@@ -121,7 +121,10 @@ export interface AgentSpec {
  * Cryptographic enclave attestation report.
  */
 export interface EnclaveAttestation {
-  status: "healthy" | "degraded" | "offline";
+  status: "healthy" | "degraded" | "offline" | "simulated";
+  /** True when this report was generated locally as a simulation, without
+   *  contacting an enclave or performing any attestation. */
+  simulated: boolean;
   enclave: "AWS Nitro Enclave" | "Intel SGX";
   zeroDataRetention: boolean;
   pqcAlgorithm: "ML-KEM-768 (NIST FIPS 203)" | "Kyber-768";
@@ -300,17 +303,23 @@ export class PipeFishAgentMesh {
   }
 
   /**
-   * Returns cryptographic confidential enclave health and zero-retention status.
+   * Returns a SIMULATED enclave health and zero-retention status report.
+   *
+   * This client SDK performs no real enclave attestation: the result is a
+   * deterministic local simulation, labelled as such (status: "simulated",
+   * simulated: true, and no attestation timestamp). It must not be treated
+   * as verified evidence of enclave health.
    */
   public async verifyEnclaveStatus(): Promise<EnclaveAttestation> {
     return {
-      status: "healthy",
+      status: "simulated",
+      simulated: true,
       enclave: "AWS Nitro Enclave",
       zeroDataRetention: true,
       pqcAlgorithm: "ML-KEM-768 (NIST FIPS 203)",
       mtlsCipher: "TLS_AES_256_GCM_SHA384",
-      activeAgents: 26,
-      lastAttestedTimestamp: new Date().toISOString()
+      activeAgents: 30,
+      lastAttestedTimestamp: "not attested (client-side simulation only)"
     };
   }
 
