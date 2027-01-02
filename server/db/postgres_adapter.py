@@ -66,18 +66,19 @@ class PostgresAdapter(DatabaseAdapter):
         return [row["name"] for row in result.rows]
 
     def describe_table(self, table: str) -> TableInfo:
-        # The name itself is bound as a parameter in the query below, but
-        # it is validated as a strict identifier first (identifiers.py):
-        # a malformed name is rejected before any query runs, and no code
-        # path can ever carry it into SQL text unvalidated.
+        # Every value in the query below - the schema and the table
+        # name alike - is bound as a parameter; nothing is interpolated
+        # into the SQL text. The name is additionally validated as a
+        # strict identifier first (identifiers.py), as defense in depth:
+        # a malformed name is rejected before any query runs.
         validate_identifier(table, what="table name")
         if table not in self.list_tables():
             raise NotFoundError(f"table not found: {table}")
         result = self._execute(
             "SELECT column_name AS name, data_type AS type, is_nullable AS nullable, "
             "column_default AS default FROM information_schema.columns "
-            "WHERE table_schema = 'public' AND table_name = %s ORDER BY ordinal_position",
-            [table], admin=False,
+            "WHERE table_schema = %s AND table_name = %s ORDER BY ordinal_position",
+            ["public", table], admin=False,
         )
         columns = [
             {"name": row["name"], "type": row["type"],

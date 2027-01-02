@@ -4,9 +4,11 @@ Useful for backends without a dedicated adapter here (MySQL, MariaDB,
 MSSQL, Oracle, ...) and for pointing the same code at SQLite/PostgreSQL
 in tests. Parameters are bound with SQLAlchemy's ``text()`` named
 parameters - callers pass a mapping and use ``:name`` placeholders.
-Identifiers (table names) cannot be bound as parameters in SQL; the
-ones this adapter uses are validated by ``identifiers.py`` first.
-Unit-tested against a real in-memory SQLite engine.
+``describe_table`` builds no SQL at all: it goes through SQLAlchemy's
+inspector API, which takes the table name as data. The name is still
+validated by ``identifiers.py`` first, so a malformed name is rejected
+before a connection is even opened. Unit-tested against a real
+in-memory SQLite engine.
 """
 
 from __future__ import annotations

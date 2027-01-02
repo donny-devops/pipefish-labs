@@ -7,7 +7,7 @@ from typing import Any
 
 from ..errors import NotFoundError
 from .base import AdapterCapabilities, DatabaseAdapter, QueryResult, TableInfo, rows_from_cursor
-from .identifiers import quote_identifier
+from .identifiers import quote_identifier, validate_identifier
 
 
 class SQLiteAdapter(DatabaseAdapter):
@@ -51,15 +51,28 @@ class SQLiteAdapter(DatabaseAdapter):
         return [row["name"] for row in result.rows]
 
     def describe_table(self, table: str) -> TableInfo:
-        # PRAGMA accepts no bound parameter for the table name, so the
-        # identifier is validated against a strict grammar and quoted
-        # before it enters the SQL text (see identifiers.py). A malformed
-        # name is rejected before the existence check - and before any
-        # query runs at all.
-        quoted = quote_identifier(table, what="table name")
-        if table not in self.list_tables():
+        # Three steps, in order:
+        # 1. The caller's name is validated against the strict
+        #    identifier grammar (identifiers.py) - a malformed name is
+        #    rejected before any query runs at all.
+        validate_identifier(table, what="table name")
+        # 2. Existence is checked with the caller's value as a BOUND
+        #    parameter, never as SQL text. No row means the same
+        #    NotFoundError this method has always raised.
+        found = self._execute(
+            "SELECT name FROM sqlite_master "
+            "WHERE type IN ('table', 'view') AND name = ?",
+            [table], admin=False,
+        )
+        if not found.rows:
             raise NotFoundError(f"table not found: {table}")
-        result = self._execute(f"PRAGMA table_info({quoted})", None, admin=False)
+        # 3. PRAGMA accepts no bound parameter for the table name, so
+        #    the name interpolated here is the one the database itself
+        #    returned in step 2 - not the caller's variable - and it
+        #    still passes through quote_identifier (validate + quote)
+        #    before it enters the SQL text.
+        stored = quote_identifier(found.rows[0]["name"], what="table name")
+        result = self._execute(f"PRAGMA table_info({stored})", None, admin=False)
         columns = [
             {
                 "name": row["name"], "type": row["type"],
