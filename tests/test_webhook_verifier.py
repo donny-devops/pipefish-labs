@@ -18,6 +18,15 @@ class TestWebhookVerifier(unittest.TestCase):
         sig = self.verifier.compute_signature(self.payload, ts)
         self.assertTrue(self.verifier.verify(self.payload, sig))
 
+
+    def test_uppercase_signature_verification(self):
+        # Amazon Q review on PR #34: the digest format check accepted uppercase hex, but
+        # hmac.compare_digest against the lowercase hexdigest rejected valid uppercase senders.
+        ts = int(time.time())
+        header = self.verifier.compute_signature(self.payload, ts)
+        t_part, v1_part = header.split(",", 1)
+        upper_header = f"{t_part},v1={v1_part.split('=', 1)[1].upper()}"
+        self.assertTrue(self.verifier.verify(self.payload, upper_header))
     def test_expired_timestamp_rejected(self):
         old_ts = int(time.time()) - 400
         sig = self.verifier.compute_signature(self.payload, old_ts)
@@ -53,6 +62,25 @@ class TestWebhookVerifier(unittest.TestCase):
         invalid_sig = f"t={ts},v1=0000000000000000000000000000000000000000000000000000000000000000"
         with self.assertRaises(WebhookSignatureMismatchError):
             rotation_verifier.verify(self.payload, invalid_sig)
+
+
+    def test_non_hex_digest_rejected(self):
+        ts = int(time.time())
+        with self.assertRaises(WebhookVerificationError):
+            self.verifier.verify(self.payload, f"t={ts},v1=not-a-digest")
+        for digest in ("a" * 63, "a" * 65, "g" * 64):
+            with self.subTest(digest=digest):
+                with self.assertRaisesRegex(
+                    WebhookVerificationError,
+                    "Signature digest must be 64 hex characters",
+                ):
+                    self.verifier.verify(self.payload, f"t={ts},v1={digest}")
+
+    def test_negative_tolerance_rejected(self):
+        ts = int(time.time())
+        sig = self.verifier.compute_signature(self.payload, ts)
+        with self.assertRaises(ValueError):
+            self.verifier.verify(self.payload, sig, tolerance_seconds=-1)
 
 if __name__ == "__main__":
     unittest.main()
