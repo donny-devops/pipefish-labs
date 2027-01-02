@@ -2207,7 +2207,11 @@ document.addEventListener('DOMContentLoaded', renderDemoRows);
     setTimeout(function() {
       var dropItem = document.createElement('div');
       dropItem.style.cssText = 'background:rgba(255,80,80,0.1);border-left:3px solid #FF5050;padding:8px 10px;border-radius:4px;font-size:11.5px;color:#FFB0B0;line-height:1.4;';
-      dropItem.innerHTML = '<strong>⚠️ Inbound Voice Call Dropped</strong><br>' + phone + ' · ' + activeDisp + ' (0.21s)';
+      var dropTitle = document.createElement('strong');
+      dropTitle.textContent = '⚠️ Inbound Voice Call Dropped';
+      dropItem.appendChild(dropTitle);
+      dropItem.appendChild(document.createElement('br'));
+      dropItem.appendChild(document.createTextNode(phone + ' · ' + activeDisp + ' (0.21s)'));
       stream.appendChild(dropItem);
       stream.scrollTop = stream.scrollHeight;
       if (statusLabel) statusLabel.textContent = 'Status: Comms Swarm Qualifying...';
