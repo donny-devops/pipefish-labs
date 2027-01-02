@@ -3,8 +3,8 @@
 import os
 import sys
 import unittest
+import unittest.mock
 from pathlib import Path
-from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -31,7 +31,7 @@ class ResendTest(unittest.TestCase):
             captured["path"] = request.url.path
             return httpx.Response(200, json={"id": "em_123"})
 
-        with mock.patch.dict(os.environ, {"RESEND_API_KEY": "re_test_key"}):
+        with unittest.mock.patch.dict(os.environ, {"RESEND_API_KEY": "re_test_key"}):
             connector = ResendConnector(client=client_with(handler))
             result = connector.send_email(sender="a@x.io", to="b@y.io",
                                           subject="Hi", text="hello",
@@ -42,7 +42,7 @@ class ResendTest(unittest.TestCase):
         self.assertEqual(captured["path"], "/emails")
 
     def test_missing_key_fails_closed(self) -> None:
-        with mock.patch.dict(os.environ, {}, clear=True):
+        with unittest.mock.patch.dict(os.environ, {}, clear=True):
             with self.assertRaises(ConfigError):
                 ResendConnector(client=client_with(lambda r: httpx.Response(200)))
 

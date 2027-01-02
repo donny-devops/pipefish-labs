@@ -50,7 +50,8 @@ class CardTest(unittest.TestCase):
         card = AgentCard().to_dict(agents)
         self.assertEqual(len(card["skills"]), 30)
         keys = {s["id"] for s in card["skills"]}
-        self.assertTrue({"supportdesk", "billingops", "onboarding", "privacyops"} <= keys)
+        self.assertLessEqual(
+            {"supportdesk", "billingops", "onboarding", "privacyops"}, keys)
 
 
 class FakeResponse:

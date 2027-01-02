@@ -8,8 +8,8 @@ REPORT.md.
 import sys
 import types
 import unittest
+import unittest.mock
 from pathlib import Path
-from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -66,11 +66,16 @@ class PostgresMockedTest(unittest.TestCase):
     def test_query_and_tables_via_mocked_driver(self) -> None:
         conn = FakeConn()
         fake = fake_psycopg(conn)
-        with mock.patch.dict(sys.modules, {"psycopg": fake, "psycopg.rows": fake.rows}):
+        with unittest.mock.patch.dict(sys.modules, {"psycopg": fake, "psycopg.rows": fake.rows}):
             adapter = PostgresAdapter("postgresql://u:p@db.internal:5432/app")
             self.assertTrue(adapter.health()["ok"])
             self.assertEqual(adapter.list_tables(), ["widgets"])
             sql, params = conn.cursor_instance.executed
+            # The last statement the driver saw is list_tables' constant
+            # query text; the table name filter is a bound parameter,
+            # never interpolated SQL.
+            self.assertIn("information_schema.tables", sql)
+            self.assertIsNone(params)
             result = adapter.run_query("SELECT name FROM widgets")
             self.assertEqual(result.rows, [{"name": "widgets"}])
 
@@ -91,7 +96,7 @@ class CockroachMockedTest(unittest.TestCase):
     def test_connect_sets_statement_timeout_via_set(self) -> None:
         conn = FakeConn()
         fake = fake_psycopg(conn)
-        with mock.patch.dict(sys.modules, {"psycopg": fake, "psycopg.rows": fake.rows}):
+        with unittest.mock.patch.dict(sys.modules, {"psycopg": fake, "psycopg.rows": fake.rows}):
             adapter = CockroachDBAdapter("postgresql://u:p@crdb.internal:26257/app")
             adapter.connect()
             sql, params = conn.cursor_instance.executed
