@@ -285,7 +285,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
     <h1 class="h1" style="max-width:18ch">Capture. Recover.<br><span class="glow-c">Control.</span></h1>
     <p class="lead" style="max-width:62ch;margin-top:20px"><strong>Capture</strong> answers every call, missed call, chat and form. <strong>Recover</strong> follows up on the estimates and customers you already have. <strong>Control</strong> runs every agent action through one approval, exception and audit layer, so nothing important sends, charges, books or changes without your rules or your sign-off.</p>
     <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:32px">
-      <button type="button" onclick="openBookingModal('capture-recover')" class="btn btn-p">Book a 20-Minute Fit Call</button>
+      <button type="button" onclick="openBookingModal('capture-recover')" class="btn btn-p">Book Executive Strategy Call</button>
       <a href="#pricing" class="btn btn-o">See Plans &amp; Pricing</a>
       <a href="#custom" class="btn btn-m">Custom Work &amp; Discovery</a>
     </div>
@@ -402,7 +402,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
           <li>One CRM</li>
           <li>Control Plane Lite</li>
         </ul>
-        <button type="button" onclick="openBookingModal('capture')" class="btn btn-o">Book a Fit Call</button>
+        <button type="button" onclick="openBookingModal('capture')" class="btn btn-o">Book Executive Strategy Call</button>
       </div>
 
       <div class="price-card featured ai" id="plan-capture-recover" data-plan="capture-recover">
@@ -418,7 +418,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
           <li>Up to three integrations</li>
           <li>Control Plane Lite</li>
         </ul>
-        <button type="button" onclick="openBookingModal('capture-recover')" class="btn btn-p">Book a Fit Call</button>
+        <button type="button" onclick="openBookingModal('capture-recover')" class="btn btn-p">Book Executive Strategy Call</button>
       </div>
 
       <div class="price-card ai" id="plan-operations" data-plan="operations">
@@ -433,7 +433,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
           <li>Advanced approvals</li>
           <li>Advanced reporting</li>
         </ul>
-        <button type="button" onclick="openBookingModal('operations')" class="btn btn-o">Book a Fit Call</button>
+        <button type="button" onclick="openBookingModal('operations')" class="btn btn-o">Book Executive Strategy Call</button>
       </div>
 
       <div class="price-card ai" id="plan-custom" data-plan="custom">
@@ -844,7 +844,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
       <div class="terms-card ai">
         <h3>How engagements run</h3>
         <ul class="price-list">
-          <li>A free 20-minute fit call to confirm the right plan</li>
+          <li>A free executive strategy call to confirm the right plan</li>
           <li>$750 paid discovery for custom work, credited toward implementation</li>
           <li>Standard stack and templates for Capture and Recover, so launches stay predictable</li>
           <li>One Approval Desk workflow per sprint</li>
@@ -908,8 +908,8 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
   <div class="container center ai">
     <p class="lbl" style="font-size:18px;font-weight:800;letter-spacing:0.16em;color:var(--cyan);text-shadow:0 0 14px rgba(0,212,255,0.25)">Ready to Start?</p>
     <h2 class="h2" style="max-width:28ch;margin-inline:auto">Start with one location<br><span class="glow-c">and one outcome.</span></h2>
-    <p class="lead" style="max-width:56ch;margin:20px auto 32px">Book a free 20-minute fit call. If Capture, Recover or an Approval Desk workflow fits, you'll get a fixed-scope proposal with setup, monthly price and usage caps in writing.</p>
-    <button type="button" onclick="openBookingModal('capture-recover')" class="btn btn-p" style="font-size:14px;padding:16px 40px">Book Your Fit Call →</button>
+    <p class="lead" style="max-width:56ch;margin:20px auto 32px">Book a free executive strategy call. If Capture, Recover or an Approval Desk workflow fits, you'll get a fixed-scope proposal with setup, monthly price and usage caps in writing.</p>
+    <button type="button" onclick="openBookingModal('capture-recover')" class="btn btn-p" style="font-size:14px;padding:16px 40px">Book Your Executive Strategy Call →</button>
   </div>
 </section>
 <!-- ─── FIT-CALL BOOKING DRAWER (logic: /assets/pfl-booking.js) ─── -->
@@ -917,8 +917,8 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
   <div id="booking-modal-drawer" style="width:min(540px, 100vw);background:#080C16;border-left:1px solid rgba(0,212,255,0.3);box-shadow:-12px 0 40px rgba(0,0,0,0.8);display:flex;flex-direction:column;overflow-y:auto;transform:translateX(100%);transition:transform 0.3s cubic-bezier(0.16,1,0.3,1);">
     <div style="padding:1.4rem 1.8rem;border-bottom:1px solid rgba(0,212,255,0.15);background:rgba(14,18,32,0.8);display:flex;justify-content:space-between;align-items:center;">
       <div>
-        <div style="font-family:var(--fm,var(--font-fm,'JetBrains Mono',monospace));font-size:10.5px;color:var(--cyan,#00D4FF);text-transform:uppercase;letter-spacing:0.1em;font-weight:800;">Free 20-Minute Fit Call</div>
-        <div id="booking-modal-title" style="font-family:'Orbitron',sans-serif;font-size:1.15rem;font-weight:800;color:#F0F4FF;margin-top:2px;">Book Your Fit Call</div>
+        <div style="font-family:var(--fm,var(--font-fm,'JetBrains Mono',monospace));font-size:10.5px;color:var(--cyan,#00D4FF);text-transform:uppercase;letter-spacing:0.1em;font-weight:800;">Free Executive Strategy Call</div>
+        <div id="booking-modal-title" style="font-family:'Orbitron',sans-serif;font-size:1.15rem;font-weight:800;color:#F0F4FF;margin-top:2px;">Book Your Executive Strategy Call</div>
       </div>
       <button type="button" onclick="closeBookingModal()" aria-label="Close" title="Close (Esc)" style="background:transparent;border:none;color:#8A99AD;font-size:1.8rem;cursor:pointer;line-height:1;padding:4px;">&times;</button>
     </div>
@@ -962,11 +962,11 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
       </div>
 
       <button type="button" id="lead-submit-btn" onclick="submitLeadBooking()" class="btn btn-p" style="padding:14px;font-size:14.5px;font-weight:800;box-shadow:0 0 25px rgba(0,212,255,0.4);width:100%;margin-top:8px;cursor:pointer;justify-content:center;">
-        Request My Fit Call &rarr;
+        Request My Executive Strategy Call &rarr;
       </button>
 
       <div style="font-size:11px;color:#8A99AD;text-align:center;line-height:1.5;margin-top:4px;">
-        Free 20-minute fit call · No obligation · Founding pricing for our first five deployments
+        Free executive strategy call · No obligation · Founding pricing for our first five deployments
       </div>
       <p class="lead-retention-notice" style="font-size:11px;color:#8A99AD;text-align:center;line-height:1.5;margin:2px 0 0 0;">
         We use these details only to reply to your request. They are stored for up to 90 days, then deleted.
@@ -977,7 +977,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
       <div style="font-size:3rem;margin-bottom:12px;">✅</div>
       <div style="font-family:'Orbitron',sans-serif;font-size:1.3rem;font-weight:800;color:#00FF66;margin-bottom:8px;">Request Received</div>
       <p style="color:#8A99AD;font-size:13.5px;line-height:1.6;max-width:380px;margin-bottom:20px;">
-        Thanks. We'll email you to schedule your 20-minute fit call. Prefer to pick a time now? Use the contact page below.
+        Thanks. We'll email you to schedule your executive strategy call. Prefer to pick a time now? Use the contact page below.
       </p>
 
       <div style="background:#05070B;border:1px solid rgba(0,212,255,0.3);border-radius:8px;padding:12px 16px;width:100%;margin-bottom:24px;text-align:left;">
@@ -985,7 +985,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
         <div id="booking-receipt-hash" style="font-family:var(--fm,var(--font-fm,'JetBrains Mono',monospace));font-size:12px;color:#00D4FF;word-break:break-all;margin-top:4px;">Pending</div>
       </div>
 
-      <a href="/book-a-demo-contact/?intent=fit" class="btn btn-p" style="width:100%;padding:14px;font-size:14px;font-weight:800;text-decoration:none;justify-content:center;">
+      <a href="/book-a-demo-contact/?intent=strategy" class="btn btn-p" style="width:100%;padding:14px;font-size:14px;font-weight:800;text-decoration:none;justify-content:center;">
         Pick a Time &rarr;
       </a>
       <button type="button" onclick="closeBookingModal()" class="btn btn-o" style="width:100%;margin-top:10px;padding:10px;font-size:12px;cursor:pointer;justify-content:center;">
@@ -1044,7 +1044,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
       <div class="trust-badge" title="All client engagements covered by mutual NDA"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#E040FF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg><div class="trust-badge-label"><span class="trust-badge-title">NDA Protected</span><span class="trust-badge-sub">Default Confidentiality</span></div></div>
     </div>
     <div class="ft-bot">
-      <p>© 2026 PipeFish Labs. All rights reserved.</p>
+      <p>© 2027 PipeFish Labs. All rights reserved.</p>
       <p style="font-family:var(--fm);font-size:11.5px;color:var(--cyan)"><a href="https://pipefishlabs.io/" style="color:var(--cyan);text-shadow:0 0 10px rgba(0,212,255,0.3);text-decoration:none">pipefishlabs.io ↗</a></p>
     </div>
   </div>
