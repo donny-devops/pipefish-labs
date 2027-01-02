@@ -48,7 +48,7 @@
   var DEFAULT_PLAN = 'capture-recover';
   var LEADS_ENDPOINT = '/api/v1/leads';
   var CONTACT_EMAIL = 'pipefish.labs@gmail.com';
-  var SUBMIT_LABEL = 'Request My Fit Call \u2192';
+  var SUBMIT_LABEL = 'Request My Executive Strategy Call \u2192';
   var SUBMITTING_LABEL = 'Sending\u2026';
   var EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
