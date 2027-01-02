@@ -112,7 +112,7 @@ _SECRET_REFERENCE = re.compile(
     re.IGNORECASE,
 )
 _PLACEHOLDER = re.compile(
-    r"^(?:x+|\*+|\.+)$|your[-_\s]|change[-_\s]?me|replace[-_\s]?me|redacted|placeholder", re.IGNORECASE
+    r"^(?:(?:x+|\*+|\.+)$|your[-_\s]|change[-_\s]?me|replace[-_\s]?me|redacted|placeholder)", re.IGNORECASE
 )
 # `${X:-default}` holds a literal default; `${X}` and `${X:-$Y}` stay references.
 _SHELL_DEFAULT = re.compile(r"^\$\{[A-Za-z_]\w*:?[-=](?P<default>[^}]*)\}$")
@@ -147,10 +147,16 @@ def worker_secret_values(match: "re.Match[str]", rel_path: str) -> List[str]:
     """
     groups = match.groupdict()
     allow_whitespace = False
+    env_name_list = False
     if groups.get("quoted") is not None:
         raw = groups["quoted"]
         op = (groups.get("op") or "").strip()
         allow_whitespace = op not in (":", ",") or (op == ":" and allows_bare_secret_values(rel_path))
+        # An uppercase snake-case member is a variable NAME only in a name list: an array item
+        # (op ",") or a source-code object entry (op ":"). After an assignment or fallback
+        # operator (||, ??, =, or, :=, typed assignment) or in a config file, the same shape is
+        # a literal the Worker would accept as its secret, so the exemption must not apply.
+        env_name_list = op == "," or (op == ":" and not allows_bare_secret_values(rel_path))
     elif groups.get("shell_default") is not None:
         raw = groups["shell_default"]
     elif groups.get("piped") is not None:
@@ -169,7 +175,7 @@ def worker_secret_values(match: "re.Match[str]", rel_path: str) -> List[str]:
             len(member) >= WORKER_SECRET_MIN_LENGTH
             and (allow_whitespace or not any(ch.isspace() for ch in member))
             and not _SECRET_NAME_VALUE.match(member)
-            and not _UPPER_ENV_VAR_NAME.match(member)
+            and not (env_name_list and _UPPER_ENV_VAR_NAME.match(member))
             and not _SECRET_REFERENCE.search(member)
             and not _PLACEHOLDER.search(member)
         ):
