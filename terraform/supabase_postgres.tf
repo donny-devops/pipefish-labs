@@ -4,7 +4,8 @@ variable "db_password" {
   type        = string
   sensitive   = true
   description = "Master password for PostgreSQL database instance"
-  default     = "change_in_production_env"
+  # No default: a sensitive variable with a committed fallback value defeats
+  # the purpose. Supply it via TF_VAR_db_password or a secrets manager.
 }
 
 resource "aws_db_subnet_group" "db_subnets" {

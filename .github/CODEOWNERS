@@ -1,0 +1,9 @@
+# PipeFish Labs — code ownership (single-maintainer repo; documents routing)
+* @donny-devops
+
+/.github/workflows/ @donny-devops
+/security/ @donny-devops
+/sdk/ @donny-devops
+/src/ @donny-devops
+/GOVERNANCE.md @donny-devops
+/LEGAL_COMPLIANCE.md @donny-devops

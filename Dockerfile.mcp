@@ -25,9 +25,11 @@ RUN chown -R pfl:pfl /app
 # Switch to non-root user
 USER pfl
 
-# Healthcheck
+# Healthcheck (liveness only: the MCP server is stdio, nothing listens on PORT.
+# The previous command referenced sys without importing it, so it raised
+# NameError and the container could never report healthy.)
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
-  CMD python -c "import socket; sys.exit(0)" || exit 1
+  CMD python -c "import sys; sys.exit(0)"
 
 # Standard MCP stdio execution
 ENTRYPOINT ["python", "sdk/mcp_server.py"]
