@@ -43,6 +43,13 @@ export interface Env extends LeadEnv {
    * signing secret. While unset, blank or not a valid `whsec_` value the route fails closed with 503.
    */
   RESEND_INBOUND_WEBHOOK_SECRET?: string;
+  /**
+   * Shared secret required to open the MCP SSE transport (GET /api/v1/mcp/sse), sent by the
+   * client as `X-MCP-Secret` or as an `Authorization: Bearer <secret>` credential. Set with
+   * `npx wrangler secret put MCP_SECRET`; comma-separated values are accepted during rotation.
+   * While unset or blank the transport fails closed with 503.
+   */
+  MCP_SECRET?: string;
   PQC_HARDENING_ENABLED?: string;
 }
 
@@ -607,6 +614,8 @@ function logEvent(level: LogLevel, event: string, fields: Record<string, unknown
 
 const WEBHOOK_SIGNATURE_TOLERANCE_SECONDS = 300;
 const WEBHOOK_MAX_SIGNATURE_CANDIDATES = 4;
+/** Hard cap on signed-webhook request bodies, enforced with the read pattern from src/leads.ts. */
+const MAX_WEBHOOK_BODY_BYTES = 256 * 1024;
 const UNIX_TIMESTAMP_PATTERN = /^\d{1,12}$/;
 const HEX_SHA256_PATTERN = /^[0-9a-f]{64}$/;
 
@@ -657,6 +666,39 @@ async function constantTimeEqual(expected: string, provided: string): Promise<bo
 
 type VerificationResult = { valid: boolean; reason?: string };
 
+/**
+ * Reads a request body as bytes under a hard size cap, mirroring readBodyWithLimit in
+ * src/leads.ts: a declared Content-Length over the cap is rejected up front and the streamed
+ * read is cancelled the moment the cap is exceeded. Returns null when the body is too large.
+ */
+async function readBodyBytesWithLimit(request: Request, maxBytes: number): Promise<Uint8Array | null> {
+  const declared = request.headers.get("Content-Length");
+  if (declared !== null && Number(declared) > maxBytes) return null;
+  if (request.body === null) return new Uint8Array(0);
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
 /** Logs and answers a webhook request that arrived while its signing secret is not configured. */
 function webhookSecretUnconfigured(provider: string, path: string, requestRef: string, secretName: string): Response {
   logEvent("warn", "webhook.secret_unconfigured", {
@@ -680,6 +722,12 @@ function webhookUnauthorized(provider: string, path: string, requestRef: string,
 function webhookPayloadRejected(provider: string, path: string, requestRef: string, error: string, reason: string): Response {
   logEvent("warn", "webhook.payload_rejected", { provider, path, request_ref: requestRef, reason, status: 400 });
   return jsonResponse({ error, details: reason }, 400);
+}
+
+/** Logs and answers a webhook request whose body exceeds MAX_WEBHOOK_BODY_BYTES. */
+function webhookPayloadTooLarge(provider: string, path: string, requestRef: string): Response {
+  logEvent("warn", "webhook.payload_too_large", { provider, path, request_ref: requestRef, status: 413, max_bytes: MAX_WEBHOOK_BODY_BYTES });
+  return jsonResponse({ error: "Payload too large", details: `Request body must not exceed ${MAX_WEBHOOK_BODY_BYTES} bytes.` }, 413);
 }
 
 /** Call statuses Twilio sends to voice webhooks and status callbacks. */
@@ -877,6 +925,25 @@ async function verifyVapiSecret(secrets: string[], headers: Headers): Promise<Ve
     if (await constantTimeEqual(secret, provided)) return { valid: true };
   }
   return { valid: false, reason: "Vapi secret mismatch" };
+}
+
+/**
+ * Verifies the MCP access secret. `X-MCP-Secret` is authoritative when present; otherwise an
+ * `Authorization: Bearer <secret>` credential is accepted. Comparison is constant-time.
+ */
+async function verifyMcpAccessSecret(secrets: string[], headers: Headers): Promise<VerificationResult> {
+  let provided = headers.get("X-MCP-Secret");
+  if (provided === null) {
+    const match = /^Bearer\s+(.+)$/i.exec(headers.get("Authorization") ?? "");
+    provided = match ? match[1].trim() : null;
+  }
+  if (!provided) {
+    return { valid: false, reason: "Missing X-MCP-Secret header or Bearer <redacted>" };
+  }
+  for (const secret of secrets) {
+    if (await constantTimeEqual(secret, provided)) return { valid: true };
+  }
+  return { valid: false, reason: "MCP secret mismatch" };
 }
 
 const SVIX_SECRET_PREFIX = "whsec_";
@@ -1127,7 +1194,10 @@ export default {
 
       const contentType = request.headers.get("Content-Type") || "";
       // Verify the bytes as received; parse a decoded copy.
-      const rawBytes = new Uint8Array(await request.arrayBuffer());
+      const rawBytes = await readBodyBytesWithLimit(request, MAX_WEBHOOK_BODY_BYTES);
+      if (rawBytes === null) {
+        return webhookPayloadTooLarge("twilio", url.pathname, requestRef);
+      }
       const rawBody = new TextDecoder().decode(rawBytes);
       const verification = await verifyTwilioSignature(
         authTokens,
@@ -1225,7 +1295,10 @@ export default {
       }
 
       // The HMAC covers the raw bytes as sent; JSON parsing uses a decoded copy.
-      const rawBytes = new Uint8Array(await request.arrayBuffer());
+      const rawBytes = await readBodyBytesWithLimit(request, MAX_WEBHOOK_BODY_BYTES);
+      if (rawBytes === null) {
+        return webhookPayloadTooLarge("pipefish", logPath, requestRef);
+      }
       const rawBody = new TextDecoder().decode(rawBytes);
       // X-PipeFish-Signature is authoritative whenever present, even if empty;
       // X-Signature is consulted only when the primary header is absent.
@@ -1306,7 +1379,10 @@ export default {
         return webhookUnauthorized("resend", url.pathname, requestRef, svix.reason);
       }
       // Verify the bytes as received; parse a decoded copy.
-      const rawBytes = new Uint8Array(await request.arrayBuffer());
+      const rawBytes = await readBodyBytesWithLimit(request, MAX_WEBHOOK_BODY_BYTES);
+      if (rawBytes === null) {
+        return webhookPayloadTooLarge("resend", url.pathname, requestRef);
+      }
       const verification = await verifySvixSignature(keys, svix, rawBytes);
       if (!verification.valid) {
         return webhookUnauthorized("resend", url.pathname, requestRef, verification.reason);
@@ -1542,7 +1618,20 @@ export default {
 
     // 8b. Remote Model Context Protocol (MCP) Server Endpoints
     // SSE Transport: GET /api/v1/mcp/sse
+    // Fails closed: 503 while MCP_SECRET is unset, 401 unless the client presents the shared
+    // secret (X-MCP-Secret or Authorization: Bearer). CORS is restricted to the production
+    // origin instead of the shared wildcard headers.
     if (url.pathname === "/api/v1/mcp/sse" && request.method === "GET") {
+      const requestRef = request.headers.get("cf-ray") ?? crypto.randomUUID();
+      const mcpSecrets = parseSecretList(env.MCP_SECRET);
+      if (mcpSecrets.length === 0) {
+        return webhookSecretUnconfigured("mcp", url.pathname, requestRef, "MCP_SECRET");
+      }
+      const verification = await verifyMcpAccessSecret(mcpSecrets, request.headers);
+      if (!verification.valid) {
+        return webhookUnauthorized("mcp", url.pathname, requestRef, verification.reason);
+      }
+
       const sessionId = crypto.randomUUID();
       const postEndpoint = `/api/v1/mcp?sessionId=${sessionId}`;
       const stream = new ReadableStream({
@@ -1564,6 +1653,7 @@ export default {
           "Cache-Control": "no-cache, no-transform",
           "Connection": "keep-alive",
           ...CORS_HEADERS,
+          "Access-Control-Allow-Origin": "https://pipefishlabs.io",
           ...SECURITY_HEADERS,
         },
       });
